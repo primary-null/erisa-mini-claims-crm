@@ -1,0 +1,16 @@
+account_id,claim_number,patient_ref,payer_name,date_of_service,billed_amount,expected_amount,denial_date,denial_received_date,denial_reason,status,next_follow_up,created_at
+H09,1001,PT-90001,  pioneer MUTUAL health ,2026-09-01,"$12,000.00","$6,000.00",2026-10-01,2026-10-10,Coding mismatch,in review,2026-12-15,2026-12-01T09:00
+H09,1002,PT-90002,Lone Star Health Plan,2026-09-02,8000.00,4000.00,2026-10-02,2026-10-11,Timely filing,APPEALED,2026-12-16,2026-12-01T09:00
+h09,1003,PT-90003,Crescent Benefit Plans,2026-09-03,5000.00,2500.00,2026-10-03,2026-10-12,Medical necessity,Denied - final,,2026-12-01T09:00
+H09,1004,PT-90004,Crescent Benefit Plans,2026-09-04,5000.00,2500.00,2026-10-04,2026-10-13,Medical necessity,Denied – Final,,2026-12-01T09:00
+H09,1005,PT-90005,Summit Benefits Group,2026-09-05,3000.00,1500.00,2026-10-05,2026-10-14,Coding mismatch,Pending Review,2026-12-17,2026-12-01T09:00
+H09,1006,PT-90006,Summit Benefits Group,2026-09-06,3000.00,1500.00,2026-10-06,2026-10-15,Coding mismatch,New,TBD,2026-12-01T09:00
+H09,1007.0,PT-90007,Northgate Health Trust,2026-02-30,4000.00,2000.00,2026-10-07,2026-10-16,Coding mismatch,New,2026-12-18,2026-12-01T09:00
+H09,1008,PT-90008,Northgate Health Trust,2026-09-08,"($1,000.00)",500.00,2026-10-08,2026-10-17,Coding mismatch,New,2026-12-18,2026-12-01T09:00
+H09,1009,PT-90009,Northgate Health Trust,2026-09-09,abc,750.00,2026-10-09,2026-10-18,Coding mismatch,New,2026-12-18,2026-12-01T09:00
+H09,1010,PT-90010,Bluebonnet Employee Health,2026-09-10,2000.00,1000.00,2026-10-10,2026-10-19,Coding mismatch,New,2026-12-18,yesterday
+H99,2001,PT-90011,Lone Star Health Plan,2026-09-11,9000.00,4500.00,2026-10-11,2026-10-20,Timely filing,New,2026-12-19,2026-12-01T09:00
+H01,,PT-90012,Pioneer Mutual Health,2026-09-12,100.00,50.00,2026-10-12,2026-10-21,Coding mismatch,New,,2026-12-01T09:00
+H08,6362939,PT-19766,Crescent Benefit Plans,2026-08-24,51573.89,24755.47,2026-10-01,2026-10-27,Coding mismatch,in review,2026-12-03,2026-12-05T09:00
+H07,437517A,PT-40098,Lone Star Health Plan,2026-07-24,82467.05,36285.50,2026-08-22,2026-09-21,Timely filing, appealed ,,2026-12-05T09:00
+H03,8148451,PT-60829,  pioneer MUTUAL health ,07/21/2026,29253.88,11409.01,09/08/2026,09/16/2026,Missing authorization,Paid,,2026-09-18T12:43

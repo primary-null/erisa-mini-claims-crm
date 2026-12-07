@@ -1,0 +1,7 @@
+account_id,claim_number,activity_date,type,author,note
+H09,1001,2026-12-02,call,K. Nguyen,Called payer about appeal status.
+h09,1002,2026-12-02, EMAIL ,K. Nguyen,Emailed itemized bill request.
+H09,1003,"Dec 3, 2026",Phone,M. Chen,Called payer; denial upheld.
+H09,1004,2026-12-03,Fax,M. Chen,Faxed appeal packet.
+H09,1007.0,2026-12-03,Note,M. Chen,Waiting on corrected date of service from hospital.
+H99,2001,2026-12-03,note,K. Nguyen,Hospital not yet onboarded.
