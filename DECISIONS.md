@@ -30,6 +30,7 @@ A full audit of the 4 sample CSVs (`accounts.csv`: 8 rows, `claims.csv`: 65 rows
 ### 1.5 Orphan (Unmatched) Payments
 - **Evidence**: `payments.csv` line 14: `H02,7837256,2026-11-21,1500.00,PMT-243142`. Hospital `H02` has no claim `7837256` in `claims.csv` (only H01 and H04 do).
 - **Rule**: Store unmatched payments in `payments` with `claim_id = NULL` and `is_unmatched = True` (never silently drop cash, and never count unmatched payments as verified claim recovery). Surface unmatched payments separately on the dashboard (`unmatched_quarantine`). Whenever a claims import finishes, a reconciliation pass automatically links any unmatched payments whose `(account_id, normalized_claim_number)` now exists, flips `is_unmatched = False`, and recomputes claim data-quality flags. Payments held with an import flag (section 1.12) are skipped by this pass; only an analyst attach links them.
+- **Dashboard**: each quarantined row carries its hold flags, and the Import page shows them as the reason ("No matching claim found" only when there are none). The quarantine headline is the sum of **absolute** held amounts, so a held reversal never lowers it; held reversals are also reported on their own (`held_reversal_count`, `held_reversal_cents`).
 
 ### 1.6 Mixed Date Formats, Currency Strings & UTF-8 BOM
 - **Evidence**:
@@ -45,6 +46,7 @@ A full audit of the 4 sample CSVs (`accounts.csv`: 8 rows, `claims.csv`: 65 rows
   - `H03/8074056` (`claims.csv` line 58): `01/01/1900`
   - `H01/4582760` (`claims.csv` line 61): `1999-01-01`
 - **Rule**: Any blank `denial_received_date` or date `< 2000-01-01` is treated as invalid/sentinel: stored as `denial_received_date = NULL`, `appeal_deadline = NULL`, and flagged with `MISSING_OR_INVALID_DENIAL_RECEIVED_DATE`. These claims are never sorted as 27–126 years overdue; instead they appear in the missing-deadline bucket sorted by `remaining_owed_cents` descending.
+- **Updates**: this applies to a new claim. A newer version of a claim that already has a valid date keeps it when the new cell is blank (no flag) or garbage/sentinel (flagged), and `appeal_deadline` is recomputed from the kept date. A later file can correct a date but never erase one.
 
 ### 1.8 Impossible Chronological Dates
 - **Evidence**:
@@ -87,7 +89,7 @@ The sample is clean compared with what a weekly hospital feed can send. `backend
 - **Account ids** are trimmed and upper-cased everywhere they are read (accounts, claims, payments, activities). A legacy account stored with different casing is still matched case-insensitively, so ` h09 ` and `H09` are one hospital.
 - **Claim identity**: only a blank `account_id` or `claim_number` rejects a claim (`BLANK_ACCOUNT_ID` / `BLANK_CLAIM_NUMBER`). Excel float claim numbers equal their integer (`1007.0` = `1007`).
 - **Non-key claim cells**: an unparseable cell never drops the claim, because a dropped claim also orphans its payments and activities.
-  - `date_of_service`, `denial_date`, and `next_follow_up` become NULL with `INVALID_DATE_OF_SERVICE`, `INVALID_DENIAL_DATE`, or `INVALID_NEXT_FOLLOW_UP`.
+  - `date_of_service`, `denial_date`, and `next_follow_up` are flagged `INVALID_DATE_OF_SERVICE`, `INVALID_DENIAL_DATE`, or `INVALID_NEXT_FOLLOW_UP`. A new claim stores NULL; an update keeps the stored date, as with amounts. A blank cell on an update also keeps the stored date (no flag), so it never changes the claim or bumps `version` on its own.
   - An unparseable amount is flagged `INVALID_AMOUNT`. A new claim stores `0`; an update keeps the stored amount. Negative or zero billed amounts are also `INVALID_AMOUNT`.
   - An unparseable `created_at` on a new claim is flagged `INVALID_CREATED_AT` and stored as `1900-01-01`, so any dated re-send supersedes it. An undated row is never applied over an existing claim (`UNDATED_CLAIM_VERSION_SKIPPED`).
 - **Unknown account** (`H99` with no accounts row): the claim is kept, not held. The importer creates a placeholder account named `Unknown account H99` and flags the claim `UNKNOWN_ACCOUNT`, so its payments and activities still attach. When an accounts file later supplies `H99`, the real name replaces the placeholder and the flag clears.
@@ -96,6 +98,11 @@ The sample is clean compared with what a weekly hospital feed can send. `backend
   - `MISSING_PAYMENT_REFERENCE`: blank reference. Re-importing the same file is still idempotent (content hash plus occurrence index).
   - `NEGATIVE_PAYMENT` and `ZERO_PAYMENT`: reversals, recoupments, and `$0` lines are not verified cash. Holding them keeps remaining owed from rising above expected. An analyst who confirms a reversal attaches it with a written reason, and it then nets against the claim.
   - `PAYMENT_REFERENCE_CONFLICT` (section 1.4).
+- **Attaching a held payment** never silently turns it into verified cash:
+  - `NEGATIVE_PAYMENT`, `ZERO_PAYMENT`, `MISSING_PAYMENT_REFERENCE`: the analyst must tick an explicit confirmation (`confirm_held=true`). The flag stays on the payment because it still describes the remittance, and it keeps the row out of auto-reconciliation if it is ever detached.
+  - `INVALID_PAYMENT_DATE`: the analyst must enter the real payment date. It replaces the placeholder and the flag is removed, so cash lands in the right month.
+  - `PAYMENT_REFERENCE_CONFLICT`: cannot be attached (409). Fix the source file and re-import.
+  - The `payment.manual_attach` audit entry records the reason, the hold flags, the flags acknowledged, and any flag cleared (with the placeholder and real dates).
 - **The one payment rejection**: an unparseable amount (`abc`, `Infinity`) has no cash value to hold. The row is rejected with `INVALID_PAYMENT_AMOUNT` (severity `error`), and the issue quotes the raw cell so the sender can correct and re-send it.
 - **Issue text**: raw cell values in issue messages are trimmed and capped at 40 characters. Directory-import errors never include server paths.
 
@@ -124,7 +131,7 @@ The sample is clean compared with what a weekly hospital feed can send. `backend
 
 - **Shipped in this checkout**: claim `version` optimistic concurrency on status updates (HTTP 409); a CSV claim update bumps `version` only when it changes the claim. Analysts attach unmatched remittances from Import (`POST` attach with a written reason). Communications stay optional (`COMMS_PROVIDER=stub` by default).
 - **Database**: SQLite in WAL mode with `PRAGMA foreign_keys=ON` and integer-cent columns is clean and portable; moving to PostgreSQL requires updating `DATABASE_URL` and running the existing Alembic migrations (SQLite PRAGMAs apply only when `DATABASE_URL` starts with `sqlite`).
-- **Work Queue Clock**: The reference date (`today`) is injectable via dependency override / service parameter so deadline buckets (`0..30d`, `expired < 0`, `>30d`) are deterministic in tests and easy to support per-timezone later.
+- **Work Queue Clock**: "today" is the calendar date in `BUSINESS_TZ` (default `America/Chicago`), so deadline buckets (`0..30d`, `expired < 0`, `>30d`) flip at local midnight, not UTC midnight. The date is injectable via dependency override / service parameter, so tests are deterministic. One business zone covers the desk; a per-hospital zone would be a later change.
 - **With More Time**:
   - Add per-hospital / payer SLA policy tables (e.g., ERISA self-funded vs. fully insured state-mandated 60/90/180-day appeal windows).
   - Add streaming/chunked CSV ingestion with background job queue for multi-hundred-thousand-row payer feeds and fuzzy duplicate payment detection (same claim + amount + date with different reference).
