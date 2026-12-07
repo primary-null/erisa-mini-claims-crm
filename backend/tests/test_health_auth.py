@@ -186,7 +186,7 @@ def test_request_id_bound_to_log_records(client, caplog):
 
 
 def test_access_log_excludes_query_string(client, caplog):
-    with caplog.at_level(logging.INFO, logger="app.access"):
+    with caplog.at_level(logging.INFO):
         response = client.get("/health?q=private-search", headers={"X-Request-ID": "log-test"})
 
     assert response.status_code == 200
@@ -198,8 +198,7 @@ def test_access_log_excludes_query_string(client, caplog):
 
 def test_unhandled_error_returns_request_id_and_logs_safe_traceback(app_instance, caplog):
     def fail():
-        private_input = "private-exception-input"
-        raise RuntimeError(private_input)
+        raise RuntimeError("private-exception-input")
 
     app_instance.add_api_route("/__error_probe", fail)
     origin = "http://127.0.0.1:5173"

@@ -42,13 +42,18 @@ def _configure_logging(level: str) -> None:
         format="%(asctime)s %(levelname)s [%(name)s] request_id=%(request_id)s %(message)s",
     )
     logging.getLogger("app").setLevel(level)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     # Uvicorn's access logger includes the query string.
     logging.getLogger("uvicorn.access").disabled = True
 
 
 async def _unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
-    # Exception messages and local variables may include request or database values.
-    frames = "".join(traceback.format_tb(exc.__traceback__))
+    # Exception messages, locals, and source lines can contain sensitive values.
+    frames = "\n".join(
+        f'  File "{frame.f_code.co_filename}", line {line}, in {frame.f_code.co_name}'
+        for frame, line in traceback.walk_tb(exc.__traceback__)
+    )
     logger.error("Unhandled %s\nTraceback (most recent call last):\n%s", type(exc).__name__, frames)
     return JSONResponse(
         status_code=500,
