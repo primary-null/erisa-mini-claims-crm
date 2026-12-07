@@ -143,6 +143,7 @@ def _dashboard_allowed_usd(dashboard: DashboardRecoveryOut) -> set[str]:
         dashboard.this_month_recovered_cents,
         dashboard.open_remaining_owed_cents,
         dashboard.unmatched_quarantine.total_amount_cents,
+        dashboard.unmatched_quarantine.held_reversal_cents,
     }
     amounts.update(b.amount_cents for b in dashboard.recovery_over_time)
     amounts.update(h.amount_cents for h in dashboard.by_hospital)
