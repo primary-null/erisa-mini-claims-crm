@@ -1,0 +1,44 @@
+"""Payment endpoints (manual resolution of unmatched remittances)."""
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user
+from app.db.session import get_db
+from app.models.user import User
+from app.schemas.claim import PaymentOut
+from app.schemas.payment import PaymentAttachRequest
+from app.services.payment_attach import (
+    ALREADY_MATCHED_DETAIL,
+    ClaimNotFound,
+    PaymentAlreadyMatched,
+    PaymentNotFound,
+    attach_unmatched_payment,
+)
+
+router = APIRouter(prefix="/api/payments", tags=["payments"])
+
+
+@router.post("/{payment_id}/attach", response_model=PaymentOut)
+def attach_payment(
+    payment_id: int,
+    payload: PaymentAttachRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PaymentOut:
+    """Match a quarantined payment to a claim, even across account/claim-number keys."""
+    try:
+        payment = attach_unmatched_payment(
+            db,
+            payment_id=payment_id,
+            claim_id=payload.claim_id,
+            reason=payload.reason,
+            user_id=current_user.id,
+        )
+    except PaymentNotFound:
+        raise HTTPException(status_code=404, detail="Payment not found") from None
+    except ClaimNotFound:
+        raise HTTPException(status_code=404, detail="Claim not found") from None
+    except PaymentAlreadyMatched:
+        raise HTTPException(status_code=422, detail=ALREADY_MATCHED_DETAIL) from None
+    return PaymentOut.model_validate(payment)

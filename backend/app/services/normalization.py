@@ -19,6 +19,7 @@ STRUCTURAL_FLAGS = frozenset(
 CASH_FLAGS = frozenset(
     {
         "PAID_WITHOUT_PAYMENT",
+        "PAID_WITH_REMAINING_BALANCE",
         "FULLY_PAID_STILL_OPEN",
         "PAYMENT_ON_FINAL_DENIAL",
     }
@@ -129,8 +130,11 @@ def parse_currency_cents(raw: str) -> int:
 def evaluate_denial_received_and_deadline(
     raw_denial_received: str | None,
 ) -> tuple[date | None, date | None, bool]:
-    """Parse denial_received_date, rejecting blank or pre-2000 sentinel dates."""
-    parsed = parse_date_flexible(raw_denial_received)
+    """Parse denial_received_date; blank, sentinel, or garbage dates keep the claim with a flag."""
+    try:
+        parsed = parse_date_flexible(raw_denial_received)
+    except ValueError:
+        return (None, None, True)
     if parsed is None or parsed < SENTINEL_CUTOFF_DATE:
         return (None, None, True)
     return (parsed, parsed + timedelta(days=APPEAL_WINDOW_DAYS), False)
@@ -146,6 +150,8 @@ def compute_cash_flags(
     flags: list[str] = []
     if status == "Paid" and matched_paid_cents == 0:
         flags.append("PAID_WITHOUT_PAYMENT")
+    if status == "Paid" and matched_paid_cents > 0 and matched_paid_cents < expected_amount_cents:
+        flags.append("PAID_WITH_REMAINING_BALANCE")
     if (
         status not in ("Paid", "Denied - Final")
         and expected_amount_cents > 0

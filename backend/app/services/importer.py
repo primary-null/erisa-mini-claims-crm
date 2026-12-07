@@ -8,7 +8,7 @@ import hashlib
 import io
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -78,6 +78,31 @@ def classify_csv_filename(filename: str) -> str | None:
         if category in lower:
             return category
     return None
+
+
+def classify_csv_headers(content: bytes) -> str | None:
+    """Determine CSV category from required header names when the filename is generic."""
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None
+    first_line = next((line for line in text.splitlines() if line.strip()), "")
+    if not first_line:
+        return None
+    headers = {h.strip() for h in next(csv.reader(io.StringIO(first_line))) if h and h.strip()}
+    matches = [category for category, required in REQUIRED_COLUMNS.items() if required <= headers]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def classify_csv_payload(filename: str, content: bytes, field_name: str | None = None) -> str | None:
+    """Prefer filename, then form field, then unique required headers."""
+    return (
+        classify_csv_filename(filename)
+        or (classify_csv_filename(field_name) if field_name else None)
+        or classify_csv_headers(content)
+    )
 
 
 def _parse_csv_rows(csv_input: CsvInput) -> list[tuple[int, dict[str, str]]]:
@@ -494,19 +519,34 @@ def _import_claims(
                         ),
                     )
             elif incoming_status != existing.status:
-                prev_status = existing.status
-                existing.status = incoming_status
-                db.add(
-                    ClaimStatusHistory(
-                        claim_id=existing.id,
-                        changed_by_user_id=None,
-                        previous_status=prev_status,
-                        new_status=incoming_status,
-                        reason="Updated by newer CSV import",
-                        source="import",
-                        changed_at=utc_now(),
+                if existing.status == "Denied - Final":
+                    _add_issue(
+                        db,
+                        batch=batch,
+                        file_name=csv_input.filename,
+                        row_number=row_num,
+                        severity="info",
+                        code="DENIED_FINAL_CSV_STATUS_PRESERVED",
+                        entity_key=entity_key,
+                        message=(
+                            f"Preserved Denied - Final instead of CSV status {incoming_status!r}. "
+                            "An analyst must reopen with a written reason."
+                        ),
                     )
-                )
+                else:
+                    prev_status = existing.status
+                    existing.status = incoming_status
+                    db.add(
+                        ClaimStatusHistory(
+                            claim_id=existing.id,
+                            changed_by_user_id=None,
+                            previous_status=prev_status,
+                            new_status=incoming_status,
+                            reason="Updated by newer CSV import",
+                            source="import",
+                            changed_at=utc_now(),
+                        )
+                    )
 
             paid_cents = _matched_paid_cents_for_claim(db, existing.id)
             existing.data_quality_flags = merge_claim_flags(
@@ -516,6 +556,7 @@ def _import_claims(
                 expected_amount_cents=existing.expected_amount_cents,
                 matched_paid_cents=paid_cents,
             )
+            existing.version = int(existing.version or 0) + 1
             touched_claim_ids.add(existing.id)
             summary["claims_updated"] += 1
 
@@ -664,10 +705,12 @@ def _reconcile_unmatched_payments(
     batch: ImportBatch,
     summary: dict[str, int],
 ) -> set[int]:
-    """Auto-link quarantined unmatched payments if matching claims now exist."""
+    """Auto-link quarantined or detached payments if matching claims now exist."""
     touched_claim_ids: set[int] = set()
     unmatched_payments = db.scalars(
-        select(Payment).where(Payment.is_unmatched.is_(True))
+        select(Payment).where(
+            or_(Payment.is_unmatched.is_(True), Payment.claim_id.is_(None))
+        )
     ).all()
 
     for payment in unmatched_payments:
@@ -935,11 +978,10 @@ def import_directory(
 
     inputs: list[CsvInput] = []
     for path in sorted(directory.glob("*.csv")):
-        category = classify_csv_filename(path.name)
+        content = path.read_bytes()
+        category = classify_csv_payload(path.name, content)
         if category is not None:
-            inputs.append(
-                CsvInput(category=category, filename=path.name, content=path.read_bytes())
-            )
+            inputs.append(CsvInput(category=category, filename=path.name, content=content))
 
     if not inputs:
         raise ImportValidationError(f"No recognized CSV files found in {directory}")

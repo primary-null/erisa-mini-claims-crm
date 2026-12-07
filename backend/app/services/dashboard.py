@@ -20,7 +20,9 @@ from app.schemas.dashboard import (
 )
 
 
-def compute_recovery_dashboard(db: Session, *, month: str) -> DashboardRecoveryOut:
+def compute_recovery_dashboard(
+    db: Session, *, month: str | None, calendar_month: str
+) -> DashboardRecoveryOut:
     """Aggregate matched payments by month, hospital, and payer (LEFT JOIN payers)."""
     matched_rows = db.execute(
         select(Payment, Claim, Account, Payer)
@@ -33,34 +35,37 @@ def compute_recovery_dashboard(db: Session, *, month: str) -> DashboardRecoveryO
     total_matched_cents = 0
     this_month_cents = 0
     total_count = 0
+    kpi_month = month or calendar_month
 
     month_totals: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     hospital_totals: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
     payer_totals: dict[tuple[int | None, str, bool], list[int]] = defaultdict(lambda: [0, 0])
 
+    def payer_bucket_key(payer: Payer | None) -> tuple[int | None, str, bool]:
+        if payer is None or payer.is_unknown:
+            return (None, "Unknown Payer", True)
+        return (payer.id, payer.name, False)
+
     for payment, _claim, account, payer in matched_rows:
         amt = int(payment.amount_cents)
-        total_matched_cents += amt
-        total_count += 1
-
         pm_key = payment.payment_date.strftime("%Y-%m")
         month_totals[pm_key][0] += amt
         month_totals[pm_key][1] += 1
-        if pm_key == month:
+        if pm_key == kpi_month:
             this_month_cents += amt
 
+        if month is not None and pm_key != month:
+            continue
+
+        total_matched_cents += amt
+        total_count += 1
         h_key = (account.id, account.hospital_name)
         hospital_totals[h_key][0] += amt
         hospital_totals[h_key][1] += 1
-
-        if payer is None or payer.is_unknown:
-            p_key = (payer.id if payer and not payer.is_unknown else None, "Unknown Payer", True)
-        else:
-            p_key = (payer.id, payer.name, False)
+        p_key = payer_bucket_key(payer)
         payer_totals[p_key][0] += amt
         payer_totals[p_key][1] += 1
 
-    # Open remaining owed pipeline (excludes Denied - Final and Paid claims)
     paid_by_claim_rows = db.execute(
         select(Payment.claim_id, func.coalesce(func.sum(Payment.amount_cents), 0))
         .where(Payment.is_unmatched.is_(False), Payment.claim_id.is_not(None))
@@ -68,12 +73,23 @@ def compute_recovery_dashboard(db: Session, *, month: str) -> DashboardRecoveryO
     ).all()
     paid_by_claim = {int(cid): int(val) for cid, val in paid_by_claim_rows if cid is not None}
 
-    open_claims = db.scalars(
-        select(Claim).where(Claim.status.notin_(("Denied - Final", "Paid")))
+    open_rows = db.execute(
+        select(Claim, Account, Payer)
+        .join(Account, Claim.account_id == Account.id)
+        .outerjoin(Payer, Claim.payer_id == Payer.id)
+        .where(Claim.status != "Denied - Final")
     ).all()
-    open_remaining_owed_cents = sum(
-        max(0, c.expected_amount_cents - paid_by_claim.get(c.id, 0)) for c in open_claims
-    )
+    hospital_remaining: dict[tuple[str, str], int] = defaultdict(int)
+    payer_remaining: dict[tuple[int | None, str, bool], int] = defaultdict(int)
+    open_remaining_owed_cents = 0
+    for claim, account, payer in open_rows:
+        paid_cents = paid_by_claim.get(claim.id, 0)
+        remaining = max(0, claim.expected_amount_cents - paid_cents)
+        if claim.status == "Paid" and paid_cents > 0 and remaining == 0:
+            continue
+        open_remaining_owed_cents += remaining
+        hospital_remaining[(account.id, account.hospital_name)] += remaining
+        payer_remaining[payer_bucket_key(payer)] += remaining
 
     unmatched_payments = db.scalars(
         select(Payment)
@@ -83,7 +99,7 @@ def compute_recovery_dashboard(db: Session, *, month: str) -> DashboardRecoveryO
     unmatched_total = sum(int(p.amount_cents) for p in unmatched_payments)
 
     return DashboardRecoveryOut(
-        month=month,
+        month=month or "all",
         total_matched_recovered_cents=total_matched_cents,
         this_month_recovered_cents=this_month_cents,
         total_matched_payment_count=total_count,
@@ -96,24 +112,30 @@ def compute_recovery_dashboard(db: Session, *, month: str) -> DashboardRecoveryO
             RecoveryHospitalBucket(
                 account_id=acc_id,
                 hospital_name=h_name,
-                amount_cents=vals[0],
-                payment_count=vals[1],
+                amount_cents=hospital_totals.get(key, [0, 0])[0],
+                payment_count=hospital_totals.get(key, [0, 0])[1],
+                remaining_owed_cents=hospital_remaining.get(key, 0),
             )
-            for (acc_id, h_name), vals in sorted(
-                hospital_totals.items(), key=lambda kv: (-kv[1][0], kv[0][0])
+            for key in sorted(
+                set(hospital_totals) | set(hospital_remaining),
+                key=lambda k: (-hospital_totals.get(k, [0, 0])[0], k[0]),
             )
+            for acc_id, h_name in [key]
         ],
         by_payer=[
             RecoveryPayerBucket(
                 payer_id=pid,
                 payer_name=pname,
                 is_unknown=is_unk,
-                amount_cents=vals[0],
-                payment_count=vals[1],
+                amount_cents=payer_totals.get(key, [0, 0])[0],
+                payment_count=payer_totals.get(key, [0, 0])[1],
+                remaining_owed_cents=payer_remaining.get(key, 0),
             )
-            for (pid, pname, is_unk), vals in sorted(
-                payer_totals.items(), key=lambda kv: (-kv[1][0], kv[0][1])
+            for key in sorted(
+                set(payer_totals) | set(payer_remaining),
+                key=lambda k: (-payer_totals.get(k, [0, 0])[0], k[1]),
             )
+            for pid, pname, is_unk in [key]
         ],
         unmatched_quarantine=UnmatchedQuarantineSummary(
             count=len(unmatched_payments),
@@ -134,10 +156,11 @@ def compute_recovery_dashboard(db: Session, *, month: str) -> DashboardRecoveryO
     )
 
 
-def validate_month_param(raw_month: str | None, *, fallback_today: date) -> str:
-    """Validate YYYY-MM query parameter or fall back to current month."""
-    if raw_month is None or not raw_month.strip():
-        return fallback_today.strftime("%Y-%m")
+def validate_month_param(raw_month: str | None, *, fallback_today: date) -> str | None:
+    """Validate YYYY-MM, or None for all months. fallback_today is unused except for type stability."""
+    del fallback_today
+    if raw_month is None or not raw_month.strip() or raw_month.strip().lower() == "all":
+        return None
     cleaned = raw_month.strip()
     if len(cleaned) != 7 or cleaned[4] != "-":
         raise ValueError("month must be formatted as YYYY-MM")

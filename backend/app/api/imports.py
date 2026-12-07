@@ -16,7 +16,7 @@ from app.schemas.importing import ImportBatchOut, ImportDirRequest
 from app.services.importer import (
     CsvInput,
     ImportValidationError,
-    classify_csv_filename,
+    classify_csv_payload,
     import_csv_inputs,
     import_directory,
 )
@@ -45,11 +45,14 @@ async def upload_csv_import(
                 detail=f"File {value.filename or field_name} exceeds max upload limit ({settings.max_upload_file_bytes} bytes)",
             )
         filename = value.filename or f"{field_name}.csv"
-        category = classify_csv_filename(filename) or classify_csv_filename(field_name)
+        category = classify_csv_payload(filename, raw_bytes, field_name=field_name)
         if category is None:
             raise HTTPException(
                 status_code=422,
-                detail=f"Unrecognized CSV filename {filename!r}; expected accounts, claims, payments, or activities.",
+                detail=(
+                    f"Unrecognized CSV {filename!r}; expected accounts, claims, payments, or "
+                    "activities in the filename or header row."
+                ),
             )
         inputs.append(CsvInput(category=category, filename=filename, content=raw_bytes))
 

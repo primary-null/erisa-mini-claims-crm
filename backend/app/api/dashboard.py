@@ -28,4 +28,8 @@ def get_recovery_dashboard(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    return compute_recovery_dashboard(db, month=resolved_month)
+    return compute_recovery_dashboard(
+        db,
+        month=resolved_month,
+        calendar_month=today.strftime("%Y-%m"),
+    )

@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint
+from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.clock import utc_now
@@ -46,6 +46,10 @@ class Claim(Base):
 
     source_created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     data_quality_flags: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    # Optimistic-concurrency counter; bumped by manual status transitions and claim CSV updates.
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
 
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(

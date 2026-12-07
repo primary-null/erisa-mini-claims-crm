@@ -11,6 +11,7 @@ from app.models.claim import Claim
 from app.models.history import ClaimStatusHistory
 from app.models.payer import Payer
 from app.models.payment import Payment
+from app.models.pin import ClaimPin
 from app.schemas.activity import ActivityOut, ActivityRevisionOut
 from app.schemas.claim import (
     AccountSummaryOut,
@@ -36,19 +37,26 @@ def _paid_totals_by_claim(db: Session) -> dict[int, int]:
     return {int(claim_id): int(total) for claim_id, total in rows if claim_id is not None}
 
 
-def _claim_views(*, status: str, paid_cents: int, days_until: int | None, flags: list[str]) -> set[str]:
-    is_paid_verified = status == "Paid" and paid_cents > 0
+def _claim_views(
+    *,
+    status: str,
+    paid_cents: int,
+    remaining_cents: int,
+    days_until: int | None,
+    flags: list[str],
+) -> set[str]:
+    is_paid_closed = status == "Paid" and paid_cents > 0 and remaining_cents == 0
     is_paid_without_cash = status == "Paid" and paid_cents == 0
     is_denied_final = status == "Denied - Final"
     views: set[str] = set()
-    if not (is_denied_final or is_paid_verified or is_paid_without_cash):
+    if not (is_denied_final or is_paid_closed or is_paid_without_cash):
         if days_until is None or days_until >= 0:
             views.add("today")
         if days_until is not None and days_until < 0:
             views.add("expired")
     if flags:
         views.add("exceptions")
-    if is_denied_final or is_paid_verified:
+    if is_denied_final or is_paid_closed:
         views.add("closed")
     return views
 
@@ -72,6 +80,8 @@ def query_work_queue(
     status_filter: str | None = None,
     q: str | None = None,
     has_flags: bool | None = None,
+    user_id: int | None = None,
+    pinned_only: bool = False,
     page: int = 1,
     page_size: int = 25,
 ) -> ClaimListResponse:
@@ -84,6 +94,11 @@ def query_work_queue(
 
     paid_map = _paid_totals_by_claim(db)
     rows = db.execute(stmt).all()
+    pinned_ids = (
+        set(db.scalars(select(ClaimPin.claim_id).where(ClaimPin.user_id == user_id)))
+        if user_id is not None
+        else set()
+    )
 
     search_term = q.strip().lower() if q and q.strip() else None
     matched_items: list[ClaimWorkItemOut] = []
@@ -125,9 +140,13 @@ def query_work_queue(
                 next_follow_up=claim.next_follow_up,
                 data_quality_flags=effective_flags,
                 source_created_at=claim.source_created_at,
+                version=claim.version,
+                pinned=claim.id in pinned_ids,
         )
         catalog_items.append(item)
 
+        if pinned_only and not item.pinned:
+            continue
         if account_id and claim.account_id != account_id.strip():
             continue
         if payer_id is not None and claim.payer_id != payer_id:
@@ -156,6 +175,7 @@ def query_work_queue(
         if view not in _claim_views(
             status=claim.status,
             paid_cents=paid_cents,
+            remaining_cents=remaining_cents,
             days_until=days_until,
             flags=effective_flags,
         ):
@@ -178,6 +198,8 @@ def query_work_queue(
     else:
         matched_items.sort(key=lambda x: (-x.paid_amount_cents, -x.expected_amount_cents, x.id))
 
+    # Stable sort preserves the existing view order within each pin group.
+    matched_items.sort(key=lambda item: not item.pinned)
     total = len(matched_items)
     start = (page - 1) * page_size
     end = start + page_size
@@ -190,6 +212,7 @@ def query_work_queue(
         membership = _claim_views(
             status=item.status,
             paid_cents=item.paid_amount_cents,
+            remaining_cents=item.remaining_owed_cents,
             days_until=item.days_until_deadline,
             flags=item.data_quality_flags,
         )
@@ -217,6 +240,7 @@ def query_work_queue(
         page=page,
         page_size=page_size,
         view=view,
+        pinned_count=len(pinned_ids),
         summary=WorkQueueSummaryOut(
             critical_14d_count=critical_14d,
             needs_date_check_count=needs_date_check,
@@ -229,7 +253,9 @@ def query_work_queue(
     )
 
 
-def get_claim_detail(db: Session, claim_id: int, *, today: date) -> ClaimDetailOut | None:
+def get_claim_detail(
+    db: Session, claim_id: int, *, today: date, user_id: int | None = None
+) -> ClaimDetailOut | None:
     """Load full claim details including matched payments, activities, and status history."""
     claim = db.scalar(
         select(Claim)
@@ -244,6 +270,10 @@ def get_claim_detail(db: Session, claim_id: int, *, today: date) -> ClaimDetailO
     )
     if claim is None:
         return None
+
+    pinned = user_id is not None and db.scalar(
+        select(ClaimPin.id).where(ClaimPin.user_id == user_id, ClaimPin.claim_id == claim_id)
+    ) is not None
 
     matched_payments = sorted(
         [p for p in claim.payments if not p.is_unmatched],
@@ -287,6 +317,8 @@ def get_claim_detail(db: Session, claim_id: int, *, today: date) -> ClaimDetailO
         next_follow_up=claim.next_follow_up,
         source_created_at=claim.source_created_at,
         data_quality_flags=effective_flags,
+        version=claim.version,
+        pinned=pinned,
         payments=[PaymentOut.model_validate(p) for p in matched_payments],
         activities=[
             ActivityOut(

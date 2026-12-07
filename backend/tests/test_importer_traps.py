@@ -14,7 +14,13 @@ from app.models.history import ClaimStatusHistory
 from app.models.payer import Payer
 from app.models.importing import ImportBatch, ImportIssue
 from app.models.payment import Payment
-from app.services.importer import CsvInput, import_csv_inputs, import_directory
+from app.services.importer import (
+    CsvInput,
+    classify_csv_headers,
+    classify_csv_payload,
+    import_csv_inputs,
+    import_directory,
+)
 from app.services.normalization import parse_datetime_flexible
 from tests.conftest import DATA_DIR
 
@@ -210,6 +216,7 @@ def test_synthetic_week2_reconciliation_versioning_and_analyst_preservation(db):
     db.refresh(target_claim)
     assert target_claim.expected_amount_cents == 2600000
     assert target_claim.status == "In Review"
+    assert target_claim.version >= 1
     manual_acts = db.scalars(
         select(Activity).where(Activity.claim_id == target_claim.id, Activity.source == "manual")
     ).all()
@@ -225,6 +232,7 @@ def test_synthetic_week2_reconciliation_versioning_and_analyst_preservation(db):
 def test_api_imports_auth_validation_and_size_limit(client, auth_client, test_settings):
     # Unauthenticated import endpoints return 401
     assert client.post("/api/imports/dir").status_code == 401
+    assert client.get("/api/imports/batches").status_code == 401
 
     # Authenticated multipart upload of all 4 CSVs works
     files = [
@@ -384,3 +392,144 @@ def test_blank_claim_keys_utc_offsets_and_malformed_rows(db):
         select(func.coalesce(func.sum(Payment.amount_cents), 0)).where(Payment.is_unmatched.is_(False))
     )
     assert matched_after == matched_before + 1000
+
+
+def test_header_based_classification_and_denied_final_csv_lock(db, auth_client):
+    accounts = (DATA_DIR / "accounts.csv").read_bytes()
+    assert classify_csv_headers(accounts) == "accounts"
+    assert classify_csv_payload("weekly_export.csv", accounts) == "accounts"
+
+    files = [
+        ("files", ("hospital_list.csv", accounts, "text/csv")),
+        ("files", ("denials.csv", (DATA_DIR / "claims.csv").read_bytes(), "text/csv")),
+        ("files", ("remits.csv", (DATA_DIR / "payments.csv").read_bytes(), "text/csv")),
+        ("files", ("followups.csv", (DATA_DIR / "activities.csv").read_bytes(), "text/csv")),
+    ]
+    resp = auth_client.post("/api/imports", files=files)
+    assert resp.status_code == 200
+    assert resp.json()["summary"]["claims_inserted"] == 63
+
+    reopen_csv = (
+        f"{CLAIMS_HEADER}\n"
+        "H07,437517A,PT-40098,Lone Star Health Plan,2026-07-24,82467.05,36285.50,2026-08-22,"
+        "2026-09-21,Timely filing,In Review,,2026-12-01T08:45\n"
+    ).encode("utf-8")
+    batch = import_csv_inputs(
+        db,
+        [CsvInput(category="claims", filename="week2_claims.csv", content=reopen_csv)],
+        source="cli",
+    )
+    codes = {i.code for i in db.scalars(select(ImportIssue).where(ImportIssue.batch_id == batch.id))}
+    assert "DENIED_FINAL_CSV_STATUS_PRESERVED" in codes
+    locked = db.scalar(
+        select(Claim).where(Claim.account_id == "H07", Claim.normalized_claim_number == "437517A")
+    )
+    assert locked.status == "Denied - Final"
+
+    listed = auth_client.get("/api/imports/batches")
+    assert listed.status_code == 200
+    batches = listed.json()
+    assert len(batches) >= 1
+    assert "issues" in batches[0]
+
+
+def test_unparseable_denial_received_date_keeps_claim(db):
+    import_directory(db, DATA_DIR, source="cli")
+    garbage = (
+        f"{CLAIMS_HEADER}\n"
+        "H01,NA9001,PT-NA,Pioneer Mutual Health,2026-09-01,$100.00,$80.00,2026-10-01,"
+        "n/a,Coding mismatch,New,2026-12-15,2026-12-08T12:00:00Z\n"
+    ).encode("utf-8")
+    batch = import_csv_inputs(
+        db,
+        [CsvInput(category="claims", filename="garbage_drd_claims.csv", content=garbage)],
+        source="cli",
+    )
+    claim = db.scalar(
+        select(Claim).where(Claim.account_id == "H01", Claim.normalized_claim_number == "NA9001")
+    )
+    assert claim is not None
+    assert claim.denial_received_date is None
+    assert claim.appeal_deadline is None
+    assert "MISSING_OR_INVALID_DENIAL_RECEIVED_DATE" in claim.data_quality_flags
+    assert batch.summary["claims_inserted"] == 1
+
+
+def test_unseen_weekly_csv_bad_rows_are_row_level(db):
+    import_directory(db, DATA_DIR, source="cli")
+    claims_before = db.scalar(select(func.count(Claim.id)))
+
+    # Reordered + extra header columns, one garbage DOS, one garbage denial_date,
+    # one garbage denial_received_date, and one clean row in the same file.
+    weekly = (
+        "status,claim_number,account_id,payer_name,patient_ref,date_of_service,billed_amount,"
+        "expected_amount,denial_date,denial_received_date,denial_reason,next_follow_up,created_at,"
+        "region,notes_internal\n"
+        "New,WK3BADDOS,H01,Pioneer Mutual Health,PT-W1,not-a-date,$100.00,$80.00,2026-10-01,"
+        "2026-10-15,Coding mismatch,2026-12-15,2026-12-08T12:00:00Z,TX,x\n"
+        "New,WK3BADDEN,H01,Pioneer Mutual Health,PT-W2,2026-09-01,$100.00,$80.00,13/45/2026,"
+        "2026-10-15,Coding mismatch,2026-12-15,2026-12-08T12:00:00Z,TX,x\n"
+        "New,WK3BADDRD,H01,Pioneer Mutual Health,PT-W3,2026-09-01,$100.00,$80.00,2026-10-01,"
+        "pending,Coding mismatch,2026-12-15,2026-12-08T12:00:00Z,TX,x\n"
+        "New,WK3GOOD,H01,Pioneer Mutual Health,PT-W4,2026-09-01,$100.00,$80.00,2026-10-01,"
+        "2026-10-15,Coding mismatch,2026-12-15,2026-12-08T12:00:00Z,TX,x\n"
+    ).encode("utf-8")
+    assert classify_csv_headers(weekly) == "claims"
+
+    batch = import_csv_inputs(
+        db,
+        [CsvInput(category="claims", filename="week3_export.csv", content=weekly)],
+        source="cli",
+    )
+    assert batch.status == "completed"
+    assert batch.summary["claims_inserted"] == 2
+    assert batch.summary["claims_skipped_error"] == 2
+    assert db.scalar(select(func.count(Claim.id))) == claims_before + 2
+
+    def get(cn: str) -> Claim | None:
+        return db.scalar(
+            select(Claim).where(Claim.account_id == "H01", Claim.normalized_claim_number == cn)
+        )
+
+    assert get("WK3BADDOS") is None
+    assert get("WK3BADDEN") is None
+    drd = get("WK3BADDRD")
+    assert drd is not None
+    assert drd.appeal_deadline is None
+    assert "MISSING_OR_INVALID_DENIAL_RECEIVED_DATE" in drd.data_quality_flags
+    good = get("WK3GOOD")
+    assert good is not None
+    assert good.appeal_deadline is not None
+    assert "MISSING_OR_INVALID_DENIAL_RECEIVED_DATE" not in (good.data_quality_flags or [])
+
+    issues = db.scalars(select(ImportIssue).where(ImportIssue.batch_id == batch.id)).all()
+    bad_keys = {i.entity_key for i in issues if i.code == "INVALID_CLAIM_FIELD"}
+    assert bad_keys == {"H01/WK3BADDOS", "H01/WK3BADDEN"}
+
+
+def test_detached_matched_payment_relinks_when_claim_id_was_cleared(db):
+    import_directory(db, DATA_DIR, source="cli")
+    payment = db.scalar(
+        select(Payment).where(
+            Payment.is_unmatched.is_(False),
+            Payment.claim_id.is_not(None),
+        )
+    )
+    assert payment is not None
+    account_id = payment.account_id
+    claim_number = payment.normalized_claim_number
+    payment.claim_id = None
+    db.commit()
+
+    batch = import_directory(db, DATA_DIR, source="cli")
+    assert batch.summary["payments_reconciled"] >= 1
+    db.refresh(payment)
+    claim = db.scalar(
+        select(Claim).where(
+            Claim.account_id == account_id,
+            Claim.normalized_claim_number == claim_number,
+        )
+    )
+    assert claim is not None
+    assert payment.is_unmatched is False
+    assert payment.claim_id == claim.id

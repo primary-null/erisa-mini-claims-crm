@@ -112,6 +112,8 @@ class ClaimWorkItemOut(BaseModel):
     next_follow_up: date | None
     data_quality_flags: list[str]
     source_created_at: datetime
+    version: int
+    pinned: bool = False
 
 
 class ClaimListResponse(BaseModel):
@@ -122,6 +124,7 @@ class ClaimListResponse(BaseModel):
     page: int
     page_size: int
     view: str
+    pinned_count: int = 0
     summary: WorkQueueSummaryOut
     accounts: list[QueueFacetAccountOut]
     payers: list[QueueFacetPayerOut]
@@ -151,9 +154,16 @@ class ClaimDetailOut(BaseModel):
     next_follow_up: date | None
     source_created_at: datetime
     data_quality_flags: list[str]
+    version: int
+    pinned: bool = False
     payments: list[PaymentOut]
     activities: list[ActivityOut]
     status_history: list[ClaimStatusHistoryOut]
+
+
+class ClaimPinOut(BaseModel):
+    pinned: bool
+    claim_id: int
 
 
 class ClaimStatusUpdateRequest(BaseModel):
@@ -161,3 +171,5 @@ class ClaimStatusUpdateRequest(BaseModel):
 
     status: ClaimStatusLiteral
     reason: str | None = Field(default=None, max_length=512)
+    confirm_zero_cash: bool = False
+    expected_version: int | None = None

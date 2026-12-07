@@ -20,6 +20,7 @@ class RecoveryHospitalBucket(BaseModel):
     hospital_name: str
     amount_cents: int
     payment_count: int
+    remaining_owed_cents: int = 0
 
 
 class RecoveryPayerBucket(BaseModel):
@@ -30,6 +31,7 @@ class RecoveryPayerBucket(BaseModel):
     is_unknown: bool
     amount_cents: int
     payment_count: int
+    remaining_owed_cents: int = 0
 
 
 class UnmatchedPaymentItem(BaseModel):

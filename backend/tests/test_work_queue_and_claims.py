@@ -3,14 +3,15 @@
 from datetime import date, datetime
 import json
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.clock import get_today
 from app.core.phi import contains_phi
 from app.models.audit import AuditLog
 from app.models.claim import Claim
 from app.models.payer import Payer
-from app.services.importer import import_directory
+from app.models.payment import Payment
+from app.services.importer import import_directory, refresh_claim_cash_flags
 from tests.conftest import DATA_DIR
 
 
@@ -102,6 +103,37 @@ def test_work_queue_401s_views_and_sorting(client, auth_client, db, app_instance
     assert q_resp.json()["total"] == 1
     assert q_resp.json()["items"][0]["account_id"] == "H01"
 
+    paid_closed = db.scalar(
+        select(Claim).where(Claim.account_id == "H03", Claim.normalized_claim_number == "8148451")
+    )
+    matched = int(
+        db.scalar(
+            select(func.coalesce(func.sum(Payment.amount_cents), 0)).where(
+                Payment.claim_id == paid_closed.id,
+                Payment.is_unmatched.is_(False),
+            )
+        )
+        or 0
+    )
+    paid_closed.expected_amount_cents = matched + 1
+    refresh_claim_cash_flags(db, paid_closed)
+    db.commit()
+    today_keys = {
+        (it["account_id"], it["normalized_claim_number"])
+        for it in auth_client.get("/api/claims?view=today&page_size=200").json()["items"]
+    }
+    closed_after = {
+        (it["account_id"], it["normalized_claim_number"])
+        for it in auth_client.get("/api/claims?view=closed&page_size=200").json()["items"]
+    }
+    exc_after = {
+        (it["account_id"], it["normalized_claim_number"]): it["data_quality_flags"]
+        for it in auth_client.get("/api/claims?view=exceptions&page_size=200").json()["items"]
+    }
+    assert ("H03", "8148451") in today_keys
+    assert ("H03", "8148451") not in closed_after
+    assert "PAID_WITH_REMAINING_BALANCE" in exc_after[("H03", "8148451")]
+
 
 def test_claim_detail_denied_final_reopen_and_activity_revisions(auth_client, db):
     import_directory(db, DATA_DIR, source="cli")
@@ -125,6 +157,12 @@ def test_claim_detail_denied_final_reopen_and_activity_revisions(auth_client, db
     assert r_blank_reason.status_code == 422
 
     # Reopening with non-empty reason succeeds and records history
+    r_paid_zero = auth_client.post(
+        f"/api/claims/{final_claim.id}/status",
+        json={"status": "Paid", "reason": "Trying to close without cash"},
+    )
+    assert r_paid_zero.status_code == 422
+
     r_ok = auth_client.post(
         f"/api/claims/{final_claim.id}/status",
         json={"status": "Appealed", "reason": "New ERISA plan SPD exception discovered"},
@@ -257,3 +295,86 @@ def test_queue_omits_patient_ref_and_serves_complete_summary(auth_client, db):
     detail = auth_client.get(f"/api/claims/{page['items'][0]['id']}").json()
     assert "patient_ref" in detail
     assert detail["patient_ref"]
+
+
+def test_claim_status_optimistic_concurrency(auth_client, db):
+    import_directory(db, DATA_DIR, source="cli")
+
+    claim = db.scalar(
+        select(Claim).where(Claim.status == "In Review").order_by(Claim.id).limit(1)
+    )
+    assert claim is not None
+    claim_id = claim.id
+
+    fresh = auth_client.get(f"/api/claims/{claim_id}")
+    assert fresh.status_code == 200
+    assert fresh.json()["version"] == 0
+    v0 = fresh.json()["version"]
+
+    queue = auth_client.get("/api/claims?view=today&page_size=200").json()
+    assert all(isinstance(item["version"], int) for item in queue["items"])
+
+    # Matching expected_version: status changes and version bumps by one.
+    r_ok = auth_client.post(
+        f"/api/claims/{claim_id}/status",
+        json={"status": "Appealed", "expected_version": v0},
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.json()["status"] == "Appealed"
+    assert r_ok.json()["version"] == v0 + 1
+    history_len = len(r_ok.json()["status_history"])
+
+    # Stale expected_version: 409, nothing changes.
+    r_stale = auth_client.post(
+        f"/api/claims/{claim_id}/status",
+        json={"status": "New", "expected_version": v0},
+    )
+    assert r_stale.status_code == 409
+    assert r_stale.json()["detail"] == "Claim was updated by someone else. Refresh and retry."
+    after = auth_client.get(f"/api/claims/{claim_id}").json()
+    assert after["status"] == "Appealed"
+    assert after["version"] == v0 + 1
+    assert len(after["status_history"]) == history_len
+
+    # Same-status POST with current version is a no-op and does not bump version.
+    r_same = auth_client.post(
+        f"/api/claims/{claim_id}/status",
+        json={"status": "Appealed", "expected_version": v0 + 1},
+    )
+    assert r_same.status_code == 200
+    assert r_same.json()["version"] == v0 + 1
+    assert len(r_same.json()["status_history"]) == history_len
+
+    # Omitting expected_version keeps the legacy behavior.
+    r_compat = auth_client.post(f"/api/claims/{claim_id}/status", json={"status": "New"})
+    assert r_compat.status_code == 200
+    assert r_compat.json()["status"] == "New"
+    assert r_compat.json()["version"] == v0 + 2
+
+
+def test_reopen_without_reason_is_422_even_with_matching_version(auth_client, db):
+    import_directory(db, DATA_DIR, source="cli")
+
+    final_claim = db.scalar(
+        select(Claim).where(Claim.account_id == "H07", Claim.normalized_claim_number == "437517A")
+    )
+    assert final_claim is not None
+    current = auth_client.get(f"/api/claims/{final_claim.id}").json()
+    assert current["status"] == "Denied - Final"
+
+    r = auth_client.post(
+        f"/api/claims/{final_claim.id}/status",
+        json={"status": "Appealed", "reason": "  ", "expected_version": current["version"]},
+    )
+    assert r.status_code == 422
+
+    # 422 also wins over a stale version.
+    r_stale = auth_client.post(
+        f"/api/claims/{final_claim.id}/status",
+        json={"status": "Appealed", "expected_version": current["version"] + 5},
+    )
+    assert r_stale.status_code == 422
+
+    unchanged = auth_client.get(f"/api/claims/{final_claim.id}").json()
+    assert unchanged["status"] == "Denied - Final"
+    assert unchanged["version"] == current["version"]
