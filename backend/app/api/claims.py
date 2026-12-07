@@ -181,14 +181,11 @@ def update_claim_status(
         raise HTTPException(status_code=409, detail=STALE_VERSION_DETAIL)
 
     if new_status != previous_status:
-        # Guarded compare-and-swap so a concurrent writer between our read and this
-        # UPDATE cannot be silently overwritten when the caller sent expected_version.
-        guard = [Claim.id == claim.id]
-        if payload.expected_version is not None:
-            guard.append(Claim.version == payload.expected_version)
+        # Compare-and-swap on the version validated above, so a concurrent writer between
+        # our read and this UPDATE (for example one closing the claim) is never overwritten.
         result = db.execute(
             update(Claim)
-            .where(*guard)
+            .where(Claim.id == claim.id, Claim.version == claim.version)
             .values(status=new_status, version=Claim.version + 1)
             .execution_options(synchronize_session=False)
         )

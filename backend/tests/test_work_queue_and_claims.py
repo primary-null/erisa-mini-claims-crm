@@ -4,8 +4,10 @@ from datetime import date, datetime
 import json
 
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.clock import get_today
+from app.db.session import get_db
 from app.core.phi import contains_phi
 from app.models.audit import AuditLog
 from app.models.claim import Claim
@@ -46,11 +48,11 @@ def test_work_queue_401s_views_and_sorting(client, auth_client, db, app_instance
     #   Bucket 0: urgent 0..30d (days_until_deadline asc, remaining_owed_cents desc)
     #   Bucket 1: missing/sentinel denial_received_date (remaining_owed_cents desc)
     #   Bucket 2: standard >30d (days_until_deadline asc, remaining_owed_cents desc)
+    #   Bucket 3: Appealed (remaining_owed_cents desc)
     expected_today_order = [
         # Bucket 0: urgent (0 <= days <= 30)
         ("H05", "5918666"),  # drd 2026-06-14 -> 4d, $1,840.00
         ("H02", "3292609"),  # drd 2026-06-20 -> 10d, $32,422.64
-        ("H02", "1895285"),  # drd 2026-06-29 -> 19d, $5,688.13 ($6,588.13 - $900.00 paid)
         # Bucket 1: missing / sentinel denial_received_date (NULL deadline), remaining desc
         ("H01", "4582760"),  # sentinel 1999-01-01, $42,382.61
         ("H03", "8074056"),  # sentinel 01/01/1900, $33,521.63
@@ -59,51 +61,54 @@ def test_work_queue_401s_views_and_sorting(client, auth_client, db, app_instance
         ("H06", "1775358"),  # 2026-07-12
         ("H04", "8668152"),  # 2026-07-16
         ("H06", "3119377"),  # 2026-07-17
-        ("H02", "8629464"),  # 2026-07-30
-        ("H04", "5212785"),  # 2026-07-31
         ("H04", "7738390"),  # 2026-08-04
-        ("H03", "7224277"),  # 2026-08-08
         ("H02", "3397841"),  # 2026-08-11
         ("H08", "1761249"),  # 2026-08-18
         ("H01", "1378824"),  # 2026-08-19
         ("H08", "8551281"),  # 2026-08-20
         ("H03", "4247881"),  # 2026-08-21
         ("H07", "5939077"),  # 2026-08-28
-        ("H01", "7837256"),  # 2026-08-29
-        ("H05", "4325707"),  # 2026-08-31
         ("H06", "4164891"),  # 2026-09-03
         ("H03", "6375514"),  # 2026-09-05
         ("H04", "7837256"),  # 2026-09-07
-        ("H02", "7155522"),  # 2026-09-08 tie: $21,012.90 > $6,085.31
         ("H06", "5063965"),  # 2026-09-08 tie: $6,085.31
         ("H04", "9896783"),  # 2026-09-10 tie: $24,643.13
         ("H04", "4923755"),  # 2026-09-10 tie: $8,566.29
-        ("H03", "9631249"),  # 2026-09-10 tie: $4,661.88
-        ("H01", "7657979"),  # 2026-09-10 tie: $0.00 remaining ($45,194.37 expected & paid)
-        ("H03", "8385165"),  # 2026-09-12
         ("H04", "9805287"),  # 2026-09-13
         ("H03", "9268948"),  # 2026-09-14 tie: $30,493.73 > $6,280.00
         ("H05", "3601158"),  # 2026-09-14 tie: $6,280.00 ($9,480.00 - $3,200.00 paid)
-        ("H05", "8507796"),  # 2026-09-25
         ("H03", "4540133"),  # 2026-09-26 tie: $10,211.77 > $6,825.57 remaining
-        ("H02", "3298254"),  # 2026-09-26 tie: $6,825.57 ($11,375.95 - $4,550.38 paid)
         ("H06", "6726174"),  # 2026-09-27 tie: $53,261.52 > $19,475.60
         ("H08", "8276243"),  # 2026-09-27 tie: $19,475.60
         ("H05", "4526941"),  # 2026-10-04
         ("H02", "9561460"),  # 2026-10-12
         ("H02", "6486899"),  # 2026-10-15
-        ("H02", "9857682"),  # 2026-10-16
-        ("H08", "2413339"),  # 2026-10-19
-        ("H07", "7279503"),  # 2026-10-22
         ("H02", "7801254"),  # 2026-10-24
         ("H08", "6362939"),  # 2026-10-27
         ("H08", "4951947"),  # 2026-11-14
         ("H01", "8783911"),  # 2026-11-17
-        ("H01", "3768150"),  # 2026-11-20
-        ("H07", "3958292"),  # 2026-11-24
         ("H04", "8721248"),  # 2026-11-30
-        ("H01", "6438975"),  # 2026-12-03 tie: $12,563.56 > $1,539.93
-        ("H06", "4373741"),  # 2026-12-03 tie: $1,539.93
+        # Bucket 3: Appealed. The appeal is filed, so the filing deadline is met;
+        # remaining owed desc, after every claim whose deadline still matters.
+        ("H01", "3768150"),  # $43,378.27
+        ("H04", "5212785"),  # $29,696.13
+        ("H05", "8507796"),  # $26,183.14
+        ("H08", "2413339"),  # $25,892.17
+        ("H07", "7279503"),  # $21,589.60
+        ("H02", "7155522"),  # $21,012.90
+        ("H05", "4325707"),  # $19,080.25
+        ("H03", "8385165"),  # $13,762.62
+        ("H02", "9857682"),  # $13,513.36
+        ("H01", "6438975"),  # $12,563.56
+        ("H02", "8629464"),  # $11,062.54
+        ("H07", "3958292"),  # $9,821.49
+        ("H02", "3298254"),  # $6,825.57
+        ("H02", "1895285"),  # $5,688.13
+        ("H01", "7837256"),  # $4,981.98
+        ("H03", "9631249"),  # $4,661.88
+        ("H03", "7224277"),  # $2,292.38
+        ("H06", "4373741"),  # $1,539.93
+        ("H01", "7657979"),  # $0.00
     ]
     assert [(it["account_id"], it["normalized_claim_number"]) for it in items] == expected_today_order
 
@@ -402,6 +407,51 @@ def test_claim_status_optimistic_concurrency(auth_client, db):
     assert r_compat.status_code == 200
     assert r_compat.json()["status"] == "New"
     assert r_compat.json()["version"] == v0 + 2
+
+
+def test_status_change_without_version_cannot_overwrite_a_concurrent_close(
+    auth_client, db, app_instance, db_session_factory
+):
+    """A second writer closing the claim mid-request must win, not be reopened silently."""
+    import_directory(db, DATA_DIR, source="cli")
+    claim = db.scalar(
+        select(Claim).where(Claim.status == "In Review").order_by(Claim.id).limit(1)
+    )
+    assert claim is not None
+    claim_id = claim.id
+    SessionFactory, engine = db_session_factory
+
+    class ClosedMidRequest(Session):
+        fired = False
+
+        def get(self, entity, ident, **kwargs):
+            obj = super().get(entity, ident, **kwargs)
+            if entity is Claim and not ClosedMidRequest.fired:
+                ClosedMidRequest.fired = True
+                with SessionFactory() as other:
+                    rival = other.get(Claim, ident)
+                    rival.status = "Denied - Final"
+                    rival.version += 1
+                    other.commit()
+            return obj
+
+    racing = sessionmaker(
+        bind=engine, class_=ClosedMidRequest, autoflush=False, expire_on_commit=False
+    )
+
+    def racing_db():
+        with racing() as session:
+            yield session
+
+    app_instance.dependency_overrides[get_db] = racing_db
+    resp = auth_client.post(f"/api/claims/{claim_id}/status", json={"status": "Appealed"})
+    assert ClosedMidRequest.fired
+    assert resp.status_code == 409
+
+    db.expire_all()
+    stored = db.get(Claim, claim_id)
+    assert stored.status == "Denied - Final"
+    assert stored.version == 1
 
 
 def test_reopen_without_reason_is_422_even_with_matching_version(auth_client, db):
