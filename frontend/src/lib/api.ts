@@ -634,6 +634,8 @@ export const api = {
       summary: summaryText,
       bullets,
       next_steps: nextSteps,
+      verified_status: asNullableString(raw.verified_status),
+      verified_paid_amount_cents: asNullableNumber(raw.verified_paid_amount_cents),
       phi_redacted: asBoolean(raw.phi_redacted, true),
       read_only: asBoolean(raw.read_only, true),
       model: asNullableString(raw.model),

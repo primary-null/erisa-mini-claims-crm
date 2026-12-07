@@ -18,6 +18,10 @@ class ClaimAiSummaryOut(BaseModel):
     summary: str
     bullets: list[str]
     next_steps: list[str]
+    verified_status: str
+    verified_paid_amount_cents: int
+    verified_paid_amount_usd: str
+    remaining_owed_cents: int
     phi_redacted: bool = True
     read_only: bool = True
     model: str

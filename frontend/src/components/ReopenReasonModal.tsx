@@ -6,6 +6,7 @@ interface ReopenReasonModalProps {
   targetStatus: string;
   isSubmitting: boolean;
   serverError: string | null;
+  requireZeroCashAck?: boolean;
   onCancel: () => void;
   onConfirm: (reason: string) => void;
 }
@@ -15,15 +16,18 @@ export function ReopenReasonModal({
   targetStatus,
   isSubmitting,
   serverError,
+  requireZeroCashAck = false,
   onCancel,
   onConfirm,
 }: ReopenReasonModalProps) {
   const [reason, setReason] = useState('');
+  const [zeroCashAck, setZeroCashAck] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
       setReason('');
+      setZeroCashAck(false);
       setLocalError(null);
     }
   }, [open, targetStatus]);
@@ -35,6 +39,12 @@ export function ReopenReasonModal({
     const trimmed = reason.trim();
     if (!trimmed) {
       setLocalError('A reopen reason is required when leaving Denied - Final.');
+      return;
+    }
+    if (requireZeroCashAck && !zeroCashAck) {
+      setLocalError(
+        'Acknowledge that verified matched payments are $0.00 before marking Paid.'
+      );
       return;
     }
     setLocalError(null);
@@ -102,6 +112,23 @@ export function ReopenReasonModal({
               placeholder="Explain why this finalized denial is being reopened…"
               className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 focus:outline-none"
             />
+            {requireZeroCashAck && (
+              <label className="mt-3 flex items-start gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={zeroCashAck}
+                  onChange={(e) => {
+                    setZeroCashAck(e.target.checked);
+                    if (localError) setLocalError(null);
+                  }}
+                  className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-800 focus:ring-blue-600"
+                />
+                <span>
+                  Verified matched payments on this claim are <strong>$0.00</strong>.
+                  A claim is paid only when payer money arrives. I still want to mark it Paid.
+                </span>
+              </label>
+            )}
             {(localError || serverError) && (
               <p className="mt-1.5 text-xs font-medium text-rose-700">
                 {localError ?? serverError}

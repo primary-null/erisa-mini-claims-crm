@@ -26,12 +26,12 @@ from app.services.normalization import (
     VALID_CLAIM_STATUSES,
     evaluate_denial_received_and_deadline,
     merge_claim_flags,
-    normalize_claim_number,
     normalize_payer,
     normalize_payment_reference,
     parse_currency_cents,
     parse_date_flexible,
     parse_datetime_flexible,
+    usable_normalized_claim_number,
 )
 
 REQUIRED_COLUMNS: dict[str, set[str]] = {
@@ -102,11 +102,15 @@ def _parse_csv_rows(csv_input: CsvInput) -> list[tuple[int, dict[str, str]]]:
             f"{csv_input.filename}: missing required columns: {', '.join(missing)}"
         )
 
-    rows: list[tuple[int, dict[str, str]]] = []
+    rows: list[tuple[int, dict[str, str] | None]] = []
     for row_num, raw_row in enumerate(reader, start=2):
+        if None in raw_row or any(isinstance(value, list) for value in raw_row.values()):
+            rows.append((row_num, None))
+            continue
         cleaned_row = {
-            (k.strip() if k is not None else ""): (v if v is not None else "")
+            k.strip(): (v if v is not None else "")
             for k, v in raw_row.items()
+            if k is not None
         }
         if all(not val.strip() for val in cleaned_row.values()):
             continue
@@ -184,7 +188,19 @@ def _import_accounts(
     csv_input: CsvInput,
     summary: dict[str, int],
 ) -> None:
-    for _row_num, row in _parse_csv_rows(csv_input):
+    for row_num, row in _parse_csv_rows(csv_input):
+        if row is None:
+            _add_issue(
+                db,
+                batch=batch,
+                file_name=csv_input.filename,
+                row_number=row_num,
+                severity="error",
+                code="EXTRA_CSV_FIELDS",
+                entity_key=None,
+                message="Row has extra columns; skipped.",
+            )
+            continue
         account_id = row["account_id"].strip()
         if not account_id:
             raise ImportValidationError(f"{csv_input.filename}: blank account_id")
@@ -220,10 +236,36 @@ def _import_claims(
     touched_claim_ids: set[int] = set()
 
     for row_num, row in _parse_csv_rows(csv_input):
+        if row is None:
+            _add_issue(
+                db,
+                batch=batch,
+                file_name=csv_input.filename,
+                row_number=row_num,
+                severity="error",
+                code="EXTRA_CSV_FIELDS",
+                entity_key=None,
+                message="Row has extra columns; skipped.",
+            )
+            summary["claims_skipped_error"] += 1
+            continue
         account_id = row["account_id"].strip()
         raw_cn = row["claim_number"]
-        norm_cn = normalize_claim_number(raw_cn)
-        entity_key = f"{account_id}/{norm_cn}"
+        norm_cn = usable_normalized_claim_number(raw_cn)
+        entity_key = f"{account_id}/{norm_cn or '(blank)'}"
+        if not norm_cn:
+            _add_issue(
+                db,
+                batch=batch,
+                file_name=csv_input.filename,
+                row_number=row_num,
+                severity="error",
+                code="BLANK_CLAIM_NUMBER",
+                entity_key=entity_key,
+                message="Blank claim_number cannot be used as a composite key; claim skipped.",
+            )
+            summary["claims_skipped_error"] += 1
+            continue
 
         if db.get(Account, account_id) is None:
             _add_issue(
@@ -490,12 +532,25 @@ def _import_payments(
     touched_claim_ids: set[int] = set()
 
     for row_num, row in _parse_csv_rows(csv_input):
+        if row is None:
+            _add_issue(
+                db,
+                batch=batch,
+                file_name=csv_input.filename,
+                row_number=row_num,
+                severity="error",
+                code="EXTRA_CSV_FIELDS",
+                entity_key=None,
+                message="Row has extra columns; skipped.",
+            )
+            continue
         account_id = row["account_id"].strip()
         raw_cn = row["claim_number"]
-        norm_cn = normalize_claim_number(raw_cn)
+        usable_cn = usable_normalized_claim_number(raw_cn)
+        norm_cn = usable_cn or ""
         raw_ref = row["reference"].strip()
         norm_ref = normalize_payment_reference(raw_ref)
-        entity_key = f"{account_id}/{norm_cn}/{norm_ref}"
+        entity_key = f"{account_id}/{norm_cn or '(blank)'}/{norm_ref}"
 
         if not norm_ref:
             _add_issue(
@@ -545,12 +600,28 @@ def _import_payments(
             )
             continue
 
-        claim = db.scalar(
-            select(Claim).where(
-                Claim.account_id == account_id,
-                Claim.normalized_claim_number == norm_cn,
+        claim = None
+        if usable_cn:
+            claim = db.scalar(
+                select(Claim).where(
+                    Claim.account_id == account_id,
+                    Claim.normalized_claim_number == usable_cn,
+                )
             )
-        )
+        else:
+            _add_issue(
+                db,
+                batch=batch,
+                file_name=csv_input.filename,
+                row_number=row_num,
+                severity="error",
+                code="BLANK_CLAIM_NUMBER",
+                entity_key=entity_key,
+                message=(
+                    "Payment has a blank claim_number; quarantined unmatched and excluded "
+                    "from automatic reconciliation."
+                ),
+            )
 
         is_unmatched = claim is None
         payment = Payment(
@@ -600,6 +671,8 @@ def _reconcile_unmatched_payments(
     ).all()
 
     for payment in unmatched_payments:
+        if not payment.normalized_claim_number:
+            continue
         claim = db.scalar(
             select(Claim).where(
                 Claim.account_id == payment.account_id,
@@ -634,9 +707,33 @@ def _import_activities(
     occurrence_counter: Counter[tuple[str, str, str, str, str, str]] = Counter()
 
     for row_num, row in _parse_csv_rows(csv_input):
+        if row is None:
+            _add_issue(
+                db,
+                batch=batch,
+                file_name=csv_input.filename,
+                row_number=row_num,
+                severity="error",
+                code="EXTRA_CSV_FIELDS",
+                entity_key=None,
+                message="Row has extra columns; skipped.",
+            )
+            continue
         account_id = row["account_id"].strip()
-        norm_cn = normalize_claim_number(row["claim_number"])
-        entity_key = f"{account_id}/{norm_cn}"
+        norm_cn = usable_normalized_claim_number(row["claim_number"])
+        entity_key = f"{account_id}/{norm_cn or '(blank)'}"
+        if not norm_cn:
+            _add_issue(
+                db,
+                batch=batch,
+                file_name=csv_input.filename,
+                row_number=row_num,
+                severity="error",
+                code="BLANK_CLAIM_NUMBER",
+                entity_key=entity_key,
+                message="Activity has a blank claim_number; skipped.",
+            )
+            continue
 
         activity_type = row["type"].strip()
         if activity_type not in VALID_ACTIVITY_TYPES:

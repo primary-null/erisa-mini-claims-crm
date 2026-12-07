@@ -1,6 +1,6 @@
 """Tests for work queue sorting/filtering, claim details, status transitions, and activities."""
 
-from datetime import date
+from datetime import date, datetime
 import json
 
 from sqlalchemy import select
@@ -9,6 +9,7 @@ from app.core.clock import get_today
 from app.core.phi import contains_phi
 from app.models.audit import AuditLog
 from app.models.claim import Claim
+from app.models.payer import Payer
 from app.services.importer import import_directory
 from tests.conftest import DATA_DIR
 
@@ -182,3 +183,63 @@ def test_claim_detail_denied_final_reopen_and_activity_revisions(auth_client, db
     activity_dates = [row["activity_date"] for row in timeline["activities"]]
     assert activity_dates == sorted(activity_dates)
     assert len(activity_dates) >= 2
+    assert timeline["patient_ref"]
+
+
+def test_queue_omits_patient_ref_and_serves_complete_summary(auth_client, db):
+    import_directory(db, DATA_DIR, source="cli")
+    for view in ("today", "exceptions", "expired", "closed"):
+        body = auth_client.get(f"/api/claims?view={view}&page=1&page_size=25").json()
+        assert "patient_ref" not in json.dumps(body["items"])
+        for item in body["items"]:
+            assert "patient_ref" not in item
+
+    extra_payer = Payer(name="Expired-Only Trust", normalized_key="EXPIRED-ONLY TRUST", is_unknown=False)
+    db.add(extra_payer)
+    db.flush()
+    for i in range(201):
+        db.add(
+            Claim(
+                account_id="H01",
+                raw_claim_number=f"BULK{i:04d}",
+                normalized_claim_number=f"BULK{i:04d}",
+                patient_ref=f"PT-BULK-{i}",
+                payer_id=None,
+                billed_amount_cents=10000,
+                expected_amount_cents=8000,
+                denial_reason="Bulk fixture",
+                status="New",
+                appeal_deadline=date(2026, 12, 20),
+                source_created_at=datetime(2026, 12, 1, 0, 0, 0),
+                data_quality_flags=[],
+            )
+        )
+    db.add(
+        Claim(
+            account_id="H02",
+            raw_claim_number="EXPIREDONLY1",
+            normalized_claim_number="EXPIREDONLY1",
+            patient_ref="PT-EXPIRED-ONLY",
+            payer_id=extra_payer.id,
+            billed_amount_cents=50000,
+            expected_amount_cents=40000,
+            denial_reason="Window closed",
+            status="Appealed",
+            appeal_deadline=date(2026, 11, 1),
+            source_created_at=datetime(2026, 10, 1, 0, 0, 0),
+            data_quality_flags=[],
+        )
+    )
+    db.commit()
+
+    page = auth_client.get("/api/claims?view=today&page=1&page_size=25").json()
+    assert page["summary"]["view_counts"]["today"] >= 201
+    assert page["total"] >= 201
+    assert len(page["items"]) == 25
+    payer_names = {p["name"] for p in page["payers"]}
+    assert "Expired-Only Trust" in payer_names
+    assert page["summary"]["open_balance_cents"] >= 201 * 8000
+
+    detail = auth_client.get(f"/api/claims/{page['items'][0]['id']}").json()
+    assert "patient_ref" in detail
+    assert detail["patient_ref"]

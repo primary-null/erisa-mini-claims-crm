@@ -100,7 +100,7 @@ export function ClaimDetailPage() {
       setStatusMessage(`Status updated to ${updated.status}.`);
       void queryClient.invalidateQueries({ queryKey: ['claim', claimId] });
       void queryClient.invalidateQueries({ queryKey: ['claims'] });
-      void queryClient.invalidateQueries({ queryKey: ['claims-overview'] });
+      void queryClient.invalidateQueries({ queryKey: ['claims'] });
       void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     },
     onError: (err) => {
@@ -737,6 +737,18 @@ export function ClaimDetailPage() {
 
             {aiSummary && !aiSummaryMutation.isPending && (
               <div className="mt-4 space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-700">
+                <div className="rounded-lg border border-emerald-100 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900">
+                  <div className="font-semibold uppercase tracking-wide">
+                    Ledger (not the model)
+                  </div>
+                  <p className="mt-1">
+                    Status <strong>{claim.status}</strong>
+                    {' · '}
+                    verified paid {formatUsd(claim.paid_amount_cents)}
+                    {' · '}
+                    remaining {formatUsd(claim.remaining_owed_cents)}
+                  </p>
+                </div>
                 {aiSummary.summary && (
                   <p className="leading-relaxed whitespace-pre-line">
                     {aiSummary.summary}
@@ -789,6 +801,9 @@ export function ClaimDetailPage() {
         targetStatus={pendingReopenStatus ?? ''}
         isSubmitting={statusMutation.isPending}
         serverError={statusError}
+        requireZeroCashAck={
+          pendingReopenStatus === 'Paid' && claim.paid_amount_cents === 0
+        }
         onCancel={() => {
           setPendingReopenStatus(null);
           setStatusError(null);

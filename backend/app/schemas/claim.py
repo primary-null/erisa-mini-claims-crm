@@ -63,6 +63,30 @@ class ClaimStatusHistoryOut(BaseModel):
     changed_at: datetime
 
 
+class QueueFacetAccountOut(BaseModel):
+    """Hospital option for work-queue filters."""
+
+    id: str
+    hospital_name: str
+
+
+class QueueFacetPayerOut(BaseModel):
+    """Payer option for work-queue filters."""
+
+    id: int
+    name: str
+
+
+class WorkQueueSummaryOut(BaseModel):
+    """Authoritative queue KPIs computed before pagination."""
+
+    critical_14d_count: int
+    needs_date_check_count: int
+    open_balance_cents: int
+    data_alerts_count: int
+    view_counts: dict[str, int]
+
+
 class ClaimWorkItemOut(BaseModel):
     """Single row in the work queue."""
 
@@ -71,7 +95,6 @@ class ClaimWorkItemOut(BaseModel):
     hospital_name: str
     raw_claim_number: str
     normalized_claim_number: str
-    patient_ref: str
     payer_id: int | None
     payer_name: str
     date_of_service: date | None
@@ -98,6 +121,9 @@ class ClaimListResponse(BaseModel):
     page: int
     page_size: int
     view: str
+    summary: WorkQueueSummaryOut
+    accounts: list[QueueFacetAccountOut]
+    payers: list[QueueFacetPayerOut]
 
 
 class ClaimDetailOut(BaseModel):

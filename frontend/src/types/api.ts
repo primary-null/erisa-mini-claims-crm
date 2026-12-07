@@ -174,6 +174,8 @@ export interface AiSummaryResponse {
   summary: string;
   bullets: string[];
   next_steps: string[];
+  verified_status?: string | null;
+  verified_paid_amount_cents?: number | null;
   phi_redacted: boolean;
   read_only: boolean;
   model?: string | null;

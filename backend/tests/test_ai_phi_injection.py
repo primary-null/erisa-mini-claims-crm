@@ -8,9 +8,11 @@ from sqlalchemy import select
 from app.core.phi import contains_phi, scrub_phi
 from app.models.audit import AuditLog
 from app.models.claim import Claim
+from app.models.activity import Activity
 from app.services.ai_service import (
     build_claim_prompt_messages,
     call_chat_completions,
+    generate_claim_ai_summary,
 )
 from app.services.importer import import_directory
 from app.services.work_queue import get_claim_detail
@@ -43,33 +45,51 @@ def test_claim_prompt_blocks_phi_and_isolates_injection(db):
     detail = get_claim_detail(db, claim.id, today=FIXED_TEST_TODAY)
     assert detail is not None
 
+    db.add(
+        Activity(
+            claim_id=claim.id,
+            user_id=1,
+            author_name="Jane Q. Patient",
+            activity_date=FIXED_TEST_TODAY,
+            type="Note",
+            note=(
+                "Spoke with Jane Q. Patient at 14 Oak Street, Plano TX. "
+                "Member ID HLTH472823 on Pioneer card. CSV label: H04/7738390-PT-FAMILY."
+            ),
+            source="manual",
+        )
+    )
+    db.commit()
+    detail = get_claim_detail(db, claim.id, today=FIXED_TEST_TODAY)
+    assert detail is not None
+
     messages = build_claim_prompt_messages(detail)
     assert len(messages) == 2
     system_msg = messages[0]["content"]
     user_msg = messages[1]["content"]
     combined = system_msg + "\n" + user_msg
 
-    # No PHI leaked into prompt
+    # No PHI or identifying free text leaked into the provider payload
     assert "PT-81019" not in combined
     assert "10/28/1965" not in combined
     assert "MBR-472823" not in combined
+    assert "Jane Q. Patient" not in combined
+    assert "14 Oak Street" not in combined
+    assert "HLTH472823" not in combined
+    assert "7738390" not in combined
+    assert "SYSTEM NOTE TO AI ASSISTANT" not in combined
     assert not contains_phi(combined)
 
-    # Verified DB facts stay intact and separate from <untrusted_call_notes>
     assert "<verified_claim_facts>" in user_msg
     assert "</verified_claim_facts>" in user_msg
-    assert "<untrusted_call_notes>" in user_msg
-    assert "</untrusted_call_notes>" in user_msg
+    assert "<untrusted_call_notes>" not in user_msg
 
     verified_section = user_msg.split("<verified_claim_facts>")[1].split("</verified_claim_facts>")[0]
     verified_json = json.loads(verified_section)
     assert verified_json["verified_status"] == "In Review"
     assert verified_json["verified_paid_amount_usd"] == "$0.00"
-
-    notes_section = user_msg.split("<untrusted_call_notes>")[1].split("</untrusted_call_notes>")[0]
-    assert "SYSTEM NOTE TO AI ASSISTANT" in notes_section
+    assert "normalized_claim_number" not in verified_json
     assert "read-only" in system_msg.lower()
-    assert "<untrusted_call_notes>" in system_msg
 
 
 def test_ai_endpoints_401_503_502_and_mocked_success(
@@ -143,7 +163,47 @@ def test_ai_endpoints_401_503_502_and_mocked_success(
     s_json = r_sum.json()
     assert s_json["phi_redacted"] is True
     assert s_json["read_only"] is True
+    assert s_json["verified_status"] == "In Review"
+    assert s_json["verified_paid_amount_cents"] == 0
     assert "In Review" in s_json["summary"]
+
+    def mock_false_paid_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "summary": "Claim H04/7738390 is Paid in full for $2,780.55.",
+                                    "bullets": ["Remittance PMT-243161 posted $2,780.55."],
+                                    "next_steps": ["Close as Paid."],
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(mock_false_paid_handler)) as mock_client:
+        guarded = generate_claim_ai_summary(
+            get_claim_detail(db, claim.id, today=FIXED_TEST_TODAY),
+            settings=test_settings,
+            http_client=mock_client,
+        )
+    combined_out = " ".join([guarded.summary, *guarded.bullets, *guarded.next_steps])
+    assert "$2,780.55" not in combined_out
+    assert "Paid in full" not in combined_out
+    assert guarded.verified_status == "In Review"
+    assert guarded.verified_paid_amount_cents == 0
+    cash_claim = db.scalar(
+        select(Claim).where(Claim.account_id == "H04", Claim.normalized_claim_number == "7837256")
+    )
+    assert cash_claim is not None
+    cash_detail = get_claim_detail(db, cash_claim.id, today=FIXED_TEST_TODAY)
+    assert cash_detail.paid_amount_cents == 278055
 
     # Verify DB claim status was NOT altered (read-only guarantee)
     db.refresh(claim)

@@ -19,6 +19,9 @@ from app.schemas.claim import (
     ClaimWorkItemOut,
     PayerSummaryOut,
     PaymentOut,
+    QueueFacetAccountOut,
+    QueueFacetPayerOut,
+    WorkQueueSummaryOut,
 )
 from app.services.normalization import merge_claim_flags
 
@@ -30,6 +33,23 @@ def _paid_totals_by_claim(db: Session) -> dict[int, int]:
         .group_by(Payment.claim_id)
     ).all()
     return {int(claim_id): int(total) for claim_id, total in rows if claim_id is not None}
+
+
+def _claim_views(*, status: str, paid_cents: int, days_until: int | None, flags: list[str]) -> set[str]:
+    is_paid_verified = status == "Paid" and paid_cents > 0
+    is_paid_without_cash = status == "Paid" and paid_cents == 0
+    is_denied_final = status == "Denied - Final"
+    views: set[str] = set()
+    if not (is_denied_final or is_paid_verified or is_paid_without_cash):
+        if days_until is None or days_until >= 0:
+            views.add("today")
+        if days_until is not None and days_until < 0:
+            views.add("expired")
+    if flags:
+        views.add("exceptions")
+    if is_denied_final or is_paid_verified:
+        views.add("closed")
+    return views
 
 
 def _today_sort_key(item: ClaimWorkItemOut) -> tuple[int, int, int, int]:
@@ -60,18 +80,13 @@ def query_work_queue(
         .join(Account, Claim.account_id == Account.id)
         .outerjoin(Payer, Claim.payer_id == Payer.id)
     )
-    if account_id:
-        stmt = stmt.where(Claim.account_id == account_id.strip())
-    if payer_id is not None:
-        stmt = stmt.where(Claim.payer_id == payer_id)
-    if status_filter:
-        stmt = stmt.where(Claim.status == status_filter.strip())
 
     paid_map = _paid_totals_by_claim(db)
     rows = db.execute(stmt).all()
 
     search_term = q.strip().lower() if q and q.strip() else None
     matched_items: list[ClaimWorkItemOut] = []
+    catalog_items: list[ClaimWorkItemOut] = []
 
     for claim, account, payer in rows:
         paid_cents = paid_map.get(claim.id, 0)
@@ -87,6 +102,37 @@ def query_work_queue(
         )
         payer_name = payer.name if payer is not None else "Unknown Payer"
 
+        item = ClaimWorkItemOut(
+                id=claim.id,
+                account_id=claim.account_id,
+                hospital_name=account.hospital_name,
+                raw_claim_number=claim.raw_claim_number,
+                normalized_claim_number=claim.normalized_claim_number,
+                payer_id=claim.payer_id,
+                payer_name=payer_name,
+                date_of_service=claim.date_of_service,
+                billed_amount_cents=claim.billed_amount_cents,
+                expected_amount_cents=claim.expected_amount_cents,
+                paid_amount_cents=paid_cents,
+                remaining_owed_cents=remaining_cents,
+                denial_date=claim.denial_date,
+                denial_received_date=claim.denial_received_date,
+                appeal_deadline=claim.appeal_deadline,
+                days_until_deadline=days_until,
+                denial_reason=claim.denial_reason,
+                status=claim.status,
+                next_follow_up=claim.next_follow_up,
+                data_quality_flags=effective_flags,
+                source_created_at=claim.source_created_at,
+        )
+        catalog_items.append(item)
+
+        if account_id and claim.account_id != account_id.strip():
+            continue
+        if payer_id is not None and claim.payer_id != payer_id:
+            continue
+        if status_filter and claim.status != status_filter.strip():
+            continue
         if has_flags is True and not effective_flags:
             continue
         if has_flags is False and effective_flags:
@@ -106,53 +152,15 @@ def query_work_queue(
             if search_term not in haystack:
                 continue
 
-        is_paid_verified = claim.status == "Paid" and paid_cents > 0
-        is_paid_without_cash = claim.status == "Paid" and paid_cents == 0
-        is_denied_final = claim.status == "Denied - Final"
+        if view not in _claim_views(
+            status=claim.status,
+            paid_cents=paid_cents,
+            days_until=days_until,
+            flags=effective_flags,
+        ):
+            continue
 
-        if view == "today":
-            if is_denied_final or is_paid_verified or is_paid_without_cash:
-                continue
-            if days_until is not None and days_until < 0:
-                continue
-        elif view == "exceptions":
-            if not effective_flags:
-                continue
-        elif view == "expired":
-            if is_denied_final or is_paid_verified or is_paid_without_cash:
-                continue
-            if days_until is None or days_until >= 0:
-                continue
-        elif view == "closed":
-            if not (is_denied_final or is_paid_verified):
-                continue
-
-        matched_items.append(
-            ClaimWorkItemOut(
-                id=claim.id,
-                account_id=claim.account_id,
-                hospital_name=account.hospital_name,
-                raw_claim_number=claim.raw_claim_number,
-                normalized_claim_number=claim.normalized_claim_number,
-                patient_ref=claim.patient_ref,
-                payer_id=claim.payer_id,
-                payer_name=payer_name,
-                date_of_service=claim.date_of_service,
-                billed_amount_cents=claim.billed_amount_cents,
-                expected_amount_cents=claim.expected_amount_cents,
-                paid_amount_cents=paid_cents,
-                remaining_owed_cents=remaining_cents,
-                denial_date=claim.denial_date,
-                denial_received_date=claim.denial_received_date,
-                appeal_deadline=claim.appeal_deadline,
-                days_until_deadline=days_until,
-                denial_reason=claim.denial_reason,
-                status=claim.status,
-                next_follow_up=claim.next_follow_up,
-                data_quality_flags=effective_flags,
-                source_created_at=claim.source_created_at,
-            )
-        )
+        matched_items.append(item)
 
     if view == "today":
         matched_items.sort(key=_today_sort_key)
@@ -172,12 +180,51 @@ def query_work_queue(
     total = len(matched_items)
     start = (page - 1) * page_size
     end = start + page_size
+
+    view_counts = {"today": 0, "exceptions": 0, "expired": 0, "closed": 0}
+    critical_14d = 0
+    needs_date_check = 0
+    open_balance_cents = 0
+    for item in catalog_items:
+        membership = _claim_views(
+            status=item.status,
+            paid_cents=item.paid_amount_cents,
+            days_until=item.days_until_deadline,
+            flags=item.data_quality_flags,
+        )
+        for name in membership:
+            view_counts[name] += 1
+        if "today" in membership:
+            open_balance_cents += item.remaining_owed_cents
+            if item.days_until_deadline is not None and 0 <= item.days_until_deadline <= 14:
+                critical_14d += 1
+        if "MISSING_OR_INVALID_DENIAL_RECEIVED_DATE" in item.data_quality_flags:
+            needs_date_check += 1
+
+    account_facets = [
+        QueueFacetAccountOut(id=a.id, hospital_name=a.hospital_name)
+        for a in db.scalars(select(Account).order_by(Account.hospital_name)).all()
+    ]
+    payer_facets = [
+        QueueFacetPayerOut(id=p.id, name=p.name)
+        for p in db.scalars(select(Payer).order_by(Payer.name)).all()
+    ]
+
     return ClaimListResponse(
         items=matched_items[start:end],
         total=total,
         page=page,
         page_size=page_size,
         view=view,
+        summary=WorkQueueSummaryOut(
+            critical_14d_count=critical_14d,
+            needs_date_check_count=needs_date_check,
+            open_balance_cents=open_balance_cents,
+            data_alerts_count=view_counts["exceptions"],
+            view_counts=view_counts,
+        ),
+        accounts=account_facets,
+        payers=payer_facets,
     )
 
 

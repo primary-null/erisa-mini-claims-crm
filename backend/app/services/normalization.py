@@ -1,6 +1,6 @@
 """Domain normalization, parsing, and flag calculation helpers."""
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 VALID_CLAIM_STATUSES = frozenset({"New", "In Review", "Appealed", "Paid", "Denied - Final"})
@@ -34,6 +34,16 @@ def normalize_claim_number(raw: str) -> str:
     if cleaned.isdigit():
         return cleaned.lstrip("0") or "0"
     return cleaned
+
+
+def usable_normalized_claim_number(raw: str | None) -> str | None:
+    """Return a normalized claim key, or None when the source key is blank/unusable."""
+    if raw is None or not str(raw).strip():
+        return None
+    normalized = normalize_claim_number(str(raw))
+    if not normalized:
+        return None
+    return normalized
 
 
 def normalize_payment_reference(raw: str) -> str:
@@ -71,12 +81,22 @@ def parse_date_flexible(raw: str | None) -> date | None:
 
 
 def parse_datetime_flexible(raw: str) -> datetime:
-    """Parse ISO or common timestamp formats into naive UTC datetime."""
+    """Parse ISO or common timestamps into naive UTC (offset-aware values converted first).
+
+    Naive hospital exports are treated as UTC. Offset-bearing values such as
+    `10:00+02:00` are converted to UTC before timezone info is dropped.
+    """
     cleaned = raw.strip()
     if not cleaned:
         raise ValueError("Empty timestamp")
-    if cleaned.endswith("Z"):
-        cleaned = cleaned[:-1]
+    iso_candidate = cleaned[:-1] + "+00:00" if cleaned.endswith("Z") else cleaned
+    try:
+        parsed = datetime.fromisoformat(iso_candidate)
+        if parsed.tzinfo is not None:
+            return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed
+    except ValueError:
+        pass
     for fmt in (
         "%Y-%m-%dT%H:%M:%S",
         "%Y-%m-%dT%H:%M",
@@ -89,11 +109,7 @@ def parse_datetime_flexible(raw: str) -> datetime:
             return datetime.strptime(cleaned, fmt)
         except ValueError:
             continue
-    try:
-        dt = datetime.fromisoformat(cleaned)
-        return dt.replace(tzinfo=None)
-    except ValueError as exc:
-        raise ValueError(f"Unrecognized datetime format: {raw!r}") from exc
+    raise ValueError(f"Unrecognized datetime format: {raw!r}")
 
 
 def parse_currency_cents(raw: str) -> int:
@@ -105,6 +121,8 @@ def parse_currency_cents(raw: str) -> int:
         amount = Decimal(cleaned)
     except InvalidOperation as exc:
         raise ValueError(f"Invalid currency amount: {raw!r}") from exc
+    if not amount.is_finite():
+        raise ValueError(f"Non-finite currency amount: {raw!r}")
     return int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 

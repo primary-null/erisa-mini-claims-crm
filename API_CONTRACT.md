@@ -17,7 +17,7 @@ Demo users (seed, document in README):
 - `GET /api/auth/me`
 - `POST /api/imports` multipart 1–4 CSVs (`accounts`, `claims`, `payments`, `activities` by filename). Process `accounts → claims → payments → activities`. Then auto-link unmatched payments.
 - `POST /api/imports/dir` body `{path}` optional for CLI parity — prefer CLI `python -m app.cli import-dir data/`
-- `GET /api/claims` work queue. Query: `view=today|exceptions|expired|closed`, `account_id`, `payer_id`, `status`, `q`, `has_flags`, `page`, `page_size`
+- `GET /api/claims` work queue. Query: `view=today|exceptions|expired|closed`, `account_id`, `payer_id`, `status`, `q`, `has_flags`, `page`, `page_size`. Response includes paginated `items` (no `patient_ref`), plus unfiltered `summary` KPIs/facets (`accounts`, `payers`). Open-balance KPI is remaining owed on Work Today claims.
 - `GET /api/claims/{id}`
 - `POST /api/claims/{id}/activities` `{type: Call|Email|Chat|Note, note, activity_date?}`
 - `PATCH /api/activities/{id}` `{type?, note?, activity_date?, edit_reason?}` — writes `activity_revisions`
@@ -36,4 +36,4 @@ Money is integer cents in JSON (`*_cents`). Frontend formats USD.
 - Paid money = matched payments only
 - Appeal deadline = `denial_received_date + 180 days`; sentinel dates `< 2000-01-01` or blank → NULL + flag
 - Work Today sort: urgent (0–30d) → missing deadline (by remaining owed) → standard (>30d). Expired window is a separate view
-- AI is read-only; redact PHI; wrap notes in `<untrusted_call_notes>`
+- AI is read-only. Claim prompts send allowlisted ledger facts only (no claim numbers, exact dates, patient identifiers, or call notes). The UI must render status and cash from the database, not from model prose.

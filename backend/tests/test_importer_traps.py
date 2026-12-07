@@ -12,8 +12,10 @@ from app.models.audit import AuditLog
 from app.models.claim import Claim
 from app.models.history import ClaimStatusHistory
 from app.models.payer import Payer
+from app.models.importing import ImportIssue
 from app.models.payment import Payment
 from app.services.importer import CsvInput, import_csv_inputs, import_directory
+from app.services.normalization import parse_datetime_flexible
 from tests.conftest import DATA_DIR
 
 
@@ -257,3 +259,103 @@ def test_api_imports_auth_validation_and_size_limit(client, auth_client, test_se
         files=[("files", ("accounts.csv", (DATA_DIR / "accounts.csv").read_bytes(), "text/csv"))],
     )
     assert big_resp.status_code == 413
+
+
+CLAIMS_HEADER = (
+    "account_id,claim_number,patient_ref,payer_name,date_of_service,billed_amount,"
+    "expected_amount,denial_date,denial_received_date,denial_reason,status,next_follow_up,created_at"
+)
+
+
+def test_blank_claim_keys_utc_offsets_and_malformed_rows(db):
+    import_directory(db, DATA_DIR, source="cli")
+    claim_count_before = db.scalar(select(func.count(Claim.id)))
+    matched_before = db.scalar(
+        select(func.coalesce(func.sum(Payment.amount_cents), 0)).where(Payment.is_unmatched.is_(False))
+    )
+
+    utc_first = (
+        f"{CLAIMS_HEADER}\n"
+        "H01,UTC900,PT-UTC,Pioneer Mutual Health,2026-09-01,$100.00,$80.00,2026-10-01,2026-10-15,"
+        "Coding mismatch,New,2026-12-15,2026-12-08T09:00:00Z\n"
+    ).encode("utf-8")
+    batch_utc = import_csv_inputs(
+        db,
+        [CsvInput(category="claims", filename="utc_v1_claims.csv", content=utc_first)],
+        source="cli",
+    )
+    assert batch_utc.summary["claims_inserted"] == 1
+    utc_claim = db.scalar(
+        select(Claim).where(Claim.account_id == "H01", Claim.normalized_claim_number == "UTC900")
+    )
+    assert utc_claim.source_created_at == parse_datetime_flexible("2026-12-08T09:00:00Z")
+    assert utc_claim.expected_amount_cents == 8000
+
+    utc_stale = (
+        f"{CLAIMS_HEADER}\n"
+        "H01,UTC900,PT-UTC,Pioneer Mutual Health,2026-09-01,$100.00,$999.00,2026-10-01,2026-10-15,"
+        "Coding mismatch,New,2026-12-15,2026-12-08T10:00:00+02:00\n"
+    ).encode("utf-8")
+    batch_stale = import_csv_inputs(
+        db,
+        [CsvInput(category="claims", filename="utc_v2_claims.csv", content=utc_stale)],
+        source="cli",
+    )
+    assert batch_stale.summary["claims_skipped_stale"] == 1
+    db.refresh(utc_claim)
+    assert utc_claim.expected_amount_cents == 8000
+
+    messy = (
+        f"{CLAIMS_HEADER}\n"
+        "H01,,PT-BLANK-A,Pioneer Mutual Health,2026-09-01,$500.00,$400.00,2026-10-01,2026-10-15,"
+        "Coding mismatch,New,2026-12-15,2026-12-08T12:00:00Z\n"
+        "H01,  ,PT-BLANK-B,Pioneer Mutual Health,2026-09-01,$500.00,$400.00,2026-10-01,2026-10-15,"
+        "Coding mismatch,New,2026-12-15,2026-12-08T12:00:00Z\n"
+        "H01,KEEP900,PT-KEEP,Pioneer Mutual Health,2026-09-01,$120.00,$90.00,2026-10-01,2026-10-15,"
+        "Coding mismatch,New,2026-12-15,2026-12-08T12:00:00Z\n"
+        "H01,WIDE900,PT-WIDE,Pioneer Mutual Health,2026-09-01,$120.00,$90.00,2026-10-01,2026-10-15,"
+        "Coding mismatch,New,2026-12-15,2026-12-08T12:00:00Z,extra-column\n"
+    ).encode("utf-8")
+    payments = (
+        "account_id,claim_number,payment_date,amount,reference\n"
+        "H01,,2026-11-01,400.00,PMT-BLANK-KEY\n"
+        "H01,KEEP900,2026-11-01,Infinity,PMT-INF\n"
+        "H01,KEEP900,2026-11-02,10.00,PMT-KEEP-OK\n"
+    ).encode("utf-8")
+    batch_messy = import_csv_inputs(
+        db,
+        [
+            CsvInput(category="claims", filename="messy_claims.csv", content=messy),
+            CsvInput(category="payments", filename="messy_payments.csv", content=payments),
+        ],
+        source="cli",
+    )
+    assert batch_messy.summary["claims_inserted"] == 1
+    assert batch_messy.summary["claims_skipped_error"] >= 3
+    codes = {i.code for i in db.scalars(select(ImportIssue).where(ImportIssue.batch_id == batch_messy.id))}
+    assert "BLANK_CLAIM_NUMBER" in codes
+    assert "EXTRA_CSV_FIELDS" in codes
+    assert "INVALID_PAYMENT_FIELD" in codes
+
+    blank_claims = db.scalars(
+        select(Claim).where(Claim.account_id == "H01", Claim.normalized_claim_number == "")
+    ).all()
+    assert blank_claims == []
+    keep = db.scalar(
+        select(Claim).where(Claim.account_id == "H01", Claim.normalized_claim_number == "KEEP900")
+    )
+    assert keep is not None
+    blank_pmt = db.scalar(select(Payment).where(Payment.reference_normalized == "PMT-BLANK-KEY"))
+    assert blank_pmt is not None
+    assert blank_pmt.is_unmatched is True
+    assert blank_pmt.claim_id is None
+    inf_pmt = db.scalar(select(Payment).where(Payment.reference_normalized == "PMT-INF"))
+    assert inf_pmt is None
+    ok_pmt = db.scalar(select(Payment).where(Payment.reference_normalized == "PMT-KEEP-OK"))
+    assert ok_pmt is not None
+    assert ok_pmt.claim_id == keep.id
+    assert db.scalar(select(func.count(Claim.id))) == claim_count_before + 2
+    matched_after = db.scalar(
+        select(func.coalesce(func.sum(Payment.amount_cents), 0)).where(Payment.is_unmatched.is_(False))
+    )
+    assert matched_after == matched_before + 1000
