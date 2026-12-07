@@ -511,3 +511,49 @@ def test_alembic_payment_identity_migration_backfills_and_round_trips(tmp_path):
         assert "source_key" not in cols and "data_quality_flags" not in cols
     finally:
         engine.dispose()
+
+
+def test_alembic_payment_identity_downgrade_refuses_shared_references(tmp_path):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, inspect, text
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    url = f"sqlite:///{(tmp_path / 'migrate.db').as_posix()}"
+    cfg = Config()
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", url)
+
+    command.upgrade(cfg, "b7d2e4f6a8c1")
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            for source_key, amount, flags in (
+                ("PMT-9|a", 100, "[]"),
+                ("PMT-9|b", 250, '["PAYMENT_REFERENCE_CONFLICT"]'),
+            ):
+                conn.execute(
+                    text(
+                        "INSERT INTO payments (account_id, raw_claim_number, "
+                        "normalized_claim_number, payment_date, amount_cents, reference_raw, "
+                        "reference_normalized, source_key, data_quality_flags, is_unmatched, "
+                        "created_at) VALUES ('H01', '7', '7', '2026-11-01', :amount, 'PMT-9', "
+                        "'PMT-9', :key, :flags, 1, '2026-11-01 00:00:00')"
+                    ),
+                    {"amount": amount, "key": source_key, "flags": flags},
+                )
+            ids = [row[0] for row in conn.execute(text("SELECT id FROM payments ORDER BY id"))]
+
+        with pytest.raises(RuntimeError) as exc:
+            command.downgrade(cfg, "a9c3e7f1b246")
+        message = str(exc.value)
+        assert "PMT-9" in message
+        assert all(str(i) in message for i in ids)
+
+        # Nothing was dropped or changed.
+        cols = {c["name"] for c in inspect(engine).get_columns("payments")}
+        assert {"source_key", "data_quality_flags"} <= cols
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT COUNT(*) FROM payments")).scalar() == 2
+    finally:
+        engine.dispose()
