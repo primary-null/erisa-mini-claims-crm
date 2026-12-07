@@ -51,6 +51,9 @@ def test_dashboard_recovery_exact_cents_and_unknown_payer(client, auth_client, d
     assert quarantine["count"] == 1
     assert quarantine["total_amount_cents"] == 150000
     assert quarantine["items"][0]["reference_normalized"] == "PMT-243142"
+    assert quarantine["items"][0]["data_quality_flags"] == []
+    assert quarantine["held_reversal_count"] == 0
+    assert quarantine["held_reversal_cents"] == 0
 
     # Verify LEFT JOIN safety: even if a claim has payer_id=NULL in DB, payment is not dropped
     sample_paid_claim = db.scalar(

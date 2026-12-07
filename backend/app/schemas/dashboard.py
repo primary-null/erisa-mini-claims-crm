@@ -42,15 +42,22 @@ class UnmatchedPaymentItem(BaseModel):
     raw_claim_number: str
     normalized_claim_number: str
     payment_date: date
-    amount_cents: int
+    amount_cents: int  # signed: a held reversal stays negative
     reference_normalized: str
+    # Import hold flags that explain why the row is held. Empty means the row is
+    # waiting only for a matching claim.
+    data_quality_flags: list[str] = []
 
 
 class UnmatchedQuarantineSummary(BaseModel):
     """Separate quarantine summary for unmatched payments."""
 
     count: int
+    # Headline: sum of ABSOLUTE held amounts, so a held reversal never shrinks it.
     total_amount_cents: int
+    # Held reversals (NEGATIVE_PAYMENT), reported as a positive magnitude.
+    held_reversal_count: int = 0
+    held_reversal_cents: int = 0
     items: list[UnmatchedPaymentItem]
 
 

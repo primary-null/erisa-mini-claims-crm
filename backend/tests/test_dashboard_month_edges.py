@@ -200,6 +200,15 @@ def test_held_payments_excluded_from_matched_recovered_totals(auth_client, app_i
         held_by_ref = {item["reference_normalized"]: item for item in quarantine["items"]}
         assert held_by_ref["PMT-NEG-1"]["amount_cents"] == -125000
         assert held_by_ref["PMT-NEG-NOV"]["amount_cents"] == -50000
+        # Headline is the gross amount held; reversals add to it and are also split out.
+        assert quarantine["total_amount_cents"] == 125000 + 50000 + 0 + 70000 + 40000 + 90000
+        assert quarantine["held_reversal_count"] == 2
+        assert quarantine["held_reversal_cents"] == 175000
+        assert held_by_ref["PMT-NEG-1"]["data_quality_flags"] == ["NEGATIVE_PAYMENT"]
+        assert held_by_ref["PMT-ZERO-1"]["data_quality_flags"] == ["ZERO_PAYMENT"]
+        assert held_by_ref["PMT-BADDATE-1"]["data_quality_flags"] == ["INVALID_PAYMENT_DATE"]
+        assert held_by_ref[""]["data_quality_flags"] == ["MISSING_PAYMENT_REFERENCE"]
+        assert held_by_ref["PMT-ORPHAN-1"]["data_quality_flags"] == []
         assert set(held_by_ref) == {
             "PMT-NEG-1",
             "PMT-NEG-NOV",
@@ -213,3 +222,30 @@ def test_held_payments_excluded_from_matched_recovered_totals(auth_client, app_i
     assert nov["total_matched_recovered_cents"] == 0
     assert nov["this_month_recovered_cents"] == 0
     assert nov["total_matched_payment_count"] == 0
+
+
+def test_held_reversal_never_lowers_quarantine_headline_or_ai_fallback(db):
+    from app.services.ai_service import (
+        _fallback_dashboard_narrative,
+        advisory_conflicts_with_dashboard,
+    )
+    from app.services.dashboard import compute_recovery_dashboard
+
+    _seed_ledger(
+        db,
+        claims=[("CLM-700", "10000.00")],
+        payments=[("CLM-700", "2026-12-12", "-1250.00", "PMT-NEG-ONLY")],
+    )
+    dash = compute_recovery_dashboard(db, month=None, calendar_month="2026-12")
+    quarantine = dash.unmatched_quarantine
+    assert quarantine.count == 1
+    assert quarantine.total_amount_cents == 125000
+    assert quarantine.held_reversal_count == 1
+    assert quarantine.held_reversal_cents == 125000
+    assert quarantine.items[0].amount_cents == -125000
+
+    narrative, highlights = _fallback_dashboard_narrative(dash)
+    text = " ".join([narrative, *highlights])
+    assert "$1,250.00" in text
+    assert "$-" not in text
+    assert not advisory_conflicts_with_dashboard([narrative, *highlights], dash)

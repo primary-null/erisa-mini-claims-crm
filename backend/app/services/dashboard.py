@@ -96,7 +96,10 @@ def compute_recovery_dashboard(
         .where(Payment.is_unmatched.is_(True))
         .order_by(Payment.payment_date.desc(), Payment.id.desc())
     ).all()
-    unmatched_total = sum(int(p.amount_cents) for p in unmatched_payments)
+    # Headline is the gross amount held: a held -$1,250 reversal adds $1,250, it does not
+    # cancel a held positive payment. Reversals are also reported on their own.
+    unmatched_total = sum(abs(int(p.amount_cents)) for p in unmatched_payments)
+    held_reversals = [p for p in unmatched_payments if int(p.amount_cents) < 0]
 
     return DashboardRecoveryOut(
         month=month or "all",
@@ -140,6 +143,8 @@ def compute_recovery_dashboard(
         unmatched_quarantine=UnmatchedQuarantineSummary(
             count=len(unmatched_payments),
             total_amount_cents=unmatched_total,
+            held_reversal_count=len(held_reversals),
+            held_reversal_cents=sum(-int(p.amount_cents) for p in held_reversals),
             items=[
                 UnmatchedPaymentItem(
                     id=p.id,
@@ -149,6 +154,7 @@ def compute_recovery_dashboard(
                     payment_date=p.payment_date,
                     amount_cents=p.amount_cents,
                     reference_normalized=p.reference_normalized,
+                    data_quality_flags=list(p.data_quality_flags or []),
                 )
                 for p in unmatched_payments
             ],
