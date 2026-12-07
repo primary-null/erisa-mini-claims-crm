@@ -75,7 +75,7 @@ def test_local_runtime_unconfigured_defaults(auth_client):
     assert body["hardware"]["profile"] == "local-workstation"
     assert "asus" not in body["hardware"]["profile"]
     assert "4070" not in str(body["hardware"]).lower()
-    assert body["hardware"]["recommended_model"] == "llama3.2"
+    assert "recommended_model" not in body["hardware"]
     assert "super-secret-do-not-leak" not in resp.text
     assert "llm_api_key" not in resp.text
 
@@ -106,7 +106,7 @@ def test_local_runtime_mocked_tags_200_and_cache(auth_client, test_settings, mon
     assert body1["warmup_recommended"] is True
     assert body1["cache"] == {"ollama_tags_cached": False, "ttl_seconds": 15}
     assert body1["hardware"]["profile"] == "local-workstation"
-    assert body1["hardware"]["recommended_model"] == "llama3.2"
+    assert "recommended_model" not in body1["hardware"]
     assert "super-secret-do-not-leak" not in first.text
     assert "llm_api_key" not in first.text
 
@@ -138,7 +138,7 @@ def test_local_runtime_mocked_connection_error(auth_client, test_settings, monke
     assert resp.status_code == 200
     body = resp.json()
     assert body["llm_configured"] is True
-    assert body["llm_reachable"] is False
+    assert body["llm_reachable"] is None
     assert body["warmup_recommended"] is False
     assert body["cache"] == {"ollama_tags_cached": False, "ttl_seconds": 15}
     assert "super-secret-do-not-leak" not in resp.text

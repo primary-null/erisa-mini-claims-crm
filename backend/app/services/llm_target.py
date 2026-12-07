@@ -45,7 +45,6 @@ SLOT_SECONDARY: Slot = "secondary"
 logger = logging.getLogger(__name__)
 
 DESK_CHOICE_ROW_ID = 1
-DEFAULT_LOCAL_MODEL = "llama3.2"
 
 
 @dataclass(frozen=True)
@@ -188,7 +187,7 @@ def settings_for_local_model(settings: Settings, model: str) -> Settings:
 
 def ensure_llm_desk_choice(db: Session, settings: Settings) -> LlmDeskChoice:
     """Insert or refresh the singleton from env until an admin pins a model."""
-    env_model = settings.llm_model.strip() or DEFAULT_LOCAL_MODEL
+    env_model = settings.llm_model.strip()
     row = db.get(LlmDeskChoice, DESK_CHOICE_ROW_ID)
     if row is None:
         row = LlmDeskChoice(

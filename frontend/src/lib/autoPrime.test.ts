@@ -14,12 +14,13 @@ describe("needsAutoPrime", () => {
     expect(needsAutoPrime({ ...base, llm_configured: false })).toBe(false);
   });
 
-  it("primes when the model is cold or warmup is recommended", () => {
-    expect(needsAutoPrime({ ...base, llm_reachable: false })).toBe(true);
+  it("primes when warmup is recommended", () => {
     expect(needsAutoPrime({ ...base, warmup_recommended: true })).toBe(true);
   });
 
-  it("skips when the model is already warm", () => {
+  it("skips when warmup is unnecessary or unsupported", () => {
     expect(needsAutoPrime(base)).toBe(false);
+    const unknown = { ...base, llm_reachable: null };
+    expect(needsAutoPrime(unknown)).toBe(false);
   });
 });

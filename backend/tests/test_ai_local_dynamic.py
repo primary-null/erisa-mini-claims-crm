@@ -12,11 +12,13 @@ from sqlalchemy import select
 from app.core.phi import contains_phi
 from app.models.audit import AuditLog
 from app.models.claim import Claim
+from app.models.llm import LlmDeskChoice
 from app.services import ai_service, local_runtime
 from app.services.ai_service import (
     LOCAL_LLM_UNAVAILABLE,
-    LOCAL_LLM_UNREACHABLE,
     WARMUP_ALREADY_WARM,
+    WARMUP_NOT_APPLICABLE,
+    WARMUP_FAILED,
     WARMUP_NOT_LOCAL,
     WARMUP_WARMED,
     is_local_llm_endpoint,
@@ -212,32 +214,19 @@ def test_dashboard_narrative_warms_cold_model(auth_client, local_settings, monke
 
 
 @pytest.mark.parametrize("mode", ["down", "timeout", 500])
-def test_ollama_down_fails_closed_without_calling_chat(
+def test_ollama_warmup_failure_still_calls_chat(
     auth_client, local_settings, h04_claim_id, monkeypatch, mode
 ):
-    stub = OllamaStub(tags="down", generate=mode, chat="ok")
+    stub = OllamaStub(generate=mode)
     _patch_httpx(monkeypatch, stub)
 
     for url in (f"/api/claims/{h04_claim_id}/ai-summary", "/api/dashboard/ai-narrative"):
+        clear_runtime_cache()
         stub.calls.clear()
         resp = auth_client.post(url)
-        assert resp.status_code == 503
-        assert resp.headers["retry-after"] == "15"
-        assert resp.headers[WARMUP_HEADER] == "warmup_failed"
-        detail = resp.json()["detail"]
-        assert detail["code"] == LOCAL_LLM_UNREACHABLE
-        assert detail["llm_model"] == "llama3.2"
-        assert detail["llm_reachable"] is False
-        assert detail["warmup"] == {
-            "status": "warmup_failed",
-            "attempted": True,
-            "ok": False,
-            "error": "unreachable",
-        }
-        assert detail["retry_after_seconds"] == 15
-        assert "llama3.2" in detail["error"] and "Ollama" in detail["error"]
-        # No second LLM_TIMEOUT wait: chat is never attempted once warmup can't reach Ollama.
-        assert stub.kinds() == ["tags", "generate"]
+        assert resp.status_code == 200, resp.text
+        assert resp.headers[WARMUP_HEADER] == WARMUP_FAILED
+        assert stub.kinds() == ["tags", "generate", "chat"]
         assert SECRET not in resp.text
         for marker in PHI_MARKERS:
             assert marker not in resp.text
@@ -260,17 +249,67 @@ def test_warm_model_but_chat_times_out_is_structured_503(
     assert stub.kinds() == ["tags", "generate", "chat"]
 
 
-def test_model_not_pulled_keeps_502_semantics(
-    auth_client, local_settings, h04_claim_id, monkeypatch
+@pytest.mark.parametrize("status", [400, 404])
+def test_missing_model_has_actionable_502(
+    auth_client, db, local_settings, h04_claim_id, monkeypatch, status
 ):
-    # Ollama answers 404 for a missing model on both /api/generate and chat.
+    set_llm_desk_choice(db, provider="local", model="llama3.1")
+    db.commit()
     stub = OllamaStub(generate=404, chat=404)
-    _patch_httpx(monkeypatch, stub)
 
+    def handler(request):
+        upstream = stub(request)
+        if request.url.path == "/v1/chat/completions":
+            return httpx.Response(status, json={"error": {"code": "model_not_found", "message": SECRET}})
+        return upstream
+
+    _patch_httpx(monkeypatch, handler)
+    for url in (f"/api/claims/{h04_claim_id}/ai-summary", "/api/dashboard/ai-narrative"):
+        resp = auth_client.post(url)
+        assert resp.status_code == 502
+        assert resp.json()["detail"] == (
+            "Model 'llama3.1' is not available on the AI server at 127.0.0.1."
+        )
+        assert SECRET not in resp.text
+
+
+@pytest.mark.parametrize(("tags", "models_status"), [(404, 200), (500, 200), ("timeout", 200), (404, 404)])
+def test_openai_server_supports_generation_without_ollama(
+    auth_client, db, local_settings, h04_claim_id, monkeypatch, tags, models_status
+):
+    model = "operator/Model-v2"
+    db.query(LlmDeskChoice).delete()
+    db.commit()
+    local_settings.llm_model = model
+    local_settings.llm_api_key = SECRET
+    chat_models = []
+
+    def handler(request):
+        if request.url.path == "/api/tags":
+            assert "authorization" not in request.headers
+            if tags == "timeout":
+                raise httpx.ReadTimeout("timed out", request=request)
+            return httpx.Response(tags)
+        assert request.headers["authorization"] == f"Bearer {SECRET}"
+        if request.url.path == "/v1/models":
+            assert request.method == "GET"
+            assert not request.content
+            return httpx.Response(models_status, json={"data": [{"id": model}]})
+        assert request.url.path == "/v1/chat/completions"
+        chat_models.append(json.loads(request.content)["model"])
+        return _chat_ok(CLAIM_JSON)
+
+    _patch_httpx(monkeypatch, handler)
+    runtime = auth_client.get("/api/local/runtime").json()
+    assert runtime["llm_reachable"] is (True if models_status == 200 else None)
+    assert runtime["warmup_recommended"] is False
+    assert auth_client.post("/api/local/warmup").json() == {
+        "ok": True, "llm_model": model, "warm": False,
+    }
     resp = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
-    assert resp.status_code == 502
-    assert isinstance(resp.json()["detail"], str)
-    assert stub.kinds() == ["tags", "generate", "chat"]
+    assert resp.status_code == 200, resp.text
+    assert resp.headers[WARMUP_HEADER] == WARMUP_NOT_APPLICABLE
+    assert chat_models == [model]
 
 
 def test_unexpected_probe_error_still_generates(
@@ -281,8 +320,8 @@ def test_unexpected_probe_error_still_generates(
 
     resp = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
     assert resp.status_code == 200, resp.text
-    assert resp.headers[WARMUP_HEADER] == WARMUP_WARMED
-    assert "chat" in stub.kinds()
+    assert resp.headers[WARMUP_HEADER] == WARMUP_NOT_APPLICABLE
+    assert stub.kinds() == ["tags", "chat"]
 
 
 def test_remote_endpoint_skips_local_warmup(auth_client, test_settings, h04_claim_id, monkeypatch):
@@ -304,8 +343,11 @@ def test_remote_endpoint_skips_local_warmup(auth_client, test_settings, h04_clai
 
 
 def test_unconfigured_keeps_legacy_503_and_makes_no_calls(
-    auth_client, h04_claim_id, monkeypatch
+    auth_client, db, test_settings, h04_claim_id, monkeypatch
 ):
+    db.query(LlmDeskChoice).delete()
+    db.commit()
+    test_settings.llm_base_url = LOCAL_BASE
     stub = OllamaStub()
     _patch_httpx(monkeypatch, stub)
 

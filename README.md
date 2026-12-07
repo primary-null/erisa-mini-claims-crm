@@ -86,7 +86,7 @@ Copy `.env.example` (or `backend/.env.example`) to `.env` if customizing setting
 - `JWT_SECRET_KEY` (leave blank for local demo: the API generates a random per-process key and logs a warning, so sessions reset on restart. Set your own with `python -c "import secrets; print(secrets.token_urlsafe(48))"` to keep sessions across restarts)
 - `BUSINESS_TZ` (default `America/Chicago`; the zone that decides "today" and whether an appeal deadline has passed)
 - `LLM_BASE_URL` (e.g. `http://localhost:11434/v1` for Ollama)
-- `LLM_MODEL` (e.g. `llama3.2` after `ollama pull llama3.2`). Any OpenAI-compatible Chat Completions model name your server actually serves is valid. `llama3.1` also works if you have pulled it; copying `llama3.1` into `.env` on a machine that only has `llama3.2` returns a model-not-found error from Ollama.
+- `LLM_MODEL` is the name of any model your OpenAI-compatible Chat Completions server serves. For example, run `ollama pull llama3.1` before using `LLM_MODEL=llama3.1` with Ollama.
 - `LLM_API_KEY` (never returned by `/health` or any API endpoint)
 - `LLM_TIMEOUT_SECONDS=120` (cold local models can take ~90s; a 15s timeout will HTTP 503)
 
@@ -204,19 +204,20 @@ Open **Dashboard** (`/dashboard`):
 - All monetary values are integer cents (`*_cents`) in the database and API; the UI formats USD.
 - Matched `payments` rows are the sole source of cash truth; CSV/claim `status` is workflow state.
 
-### I. Optional local AI (Ollama)
+### I. Optional local AI
 
-If you have Ollama running locally, set these environment variables before starting the backend:
+Set these environment variables before starting the backend to enable the claim summary and dashboard narrative. The example uses a local Ollama server.
 
 ```bash
 LLM_BASE_URL=http://localhost:11434/v1
-LLM_MODEL=llama3.2
+LLM_MODEL=llama3.1
+LLM_API_KEY=not-needed-for-local
 LLM_TIMEOUT_SECONDS=120
 ```
 
-Pull that model first (`ollama pull llama3.2`). Any OpenAI-compatible Chat Completions name your server actually serves is valid. Until an admin pins a model in Settings, `LLM_MODEL` from `.env` is the desk default.
+For this example, install the model with `ollama pull llama3.1`. Point `LLM_BASE_URL` at the API base of any OpenAI-compatible Chat Completions server, set `LLM_MODEL` to a model it serves, and supply the server's API key if required. In Settings, an admin can choose a model from the server's catalog. Ollama warm-up is optional.
 
-If unset, AI buttons return HTTP `503` with a graceful UI message and the rest of the application continues to work.
+If the base URL or model is unset and no admin selection supplies a model, the AI endpoints return a graceful HTTP `503` and the rest of the application continues to work.
 
 ### Communications (optional)
 

@@ -26,7 +26,7 @@ export function AutoPrimeSession({
           }
           await api.warmupLocalRuntime();
         } catch {
-          // Desk users are not operators. Fail silent; Generate still fail-closed.
+          // Generation can proceed independently of this optional warm-up.
         }
       })();
     }, delayMs);

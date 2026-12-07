@@ -106,6 +106,8 @@ class Upstream:
                 return httpx.Response(200, json=self.tags_payload)
             if path == "/api/generate":
                 return httpx.Response(200, json={"response": "ok", "done": True})
+            if path == "/v1/models":
+                return httpx.Response(404)
             if path == "/v1/chat/completions":
                 return _chat_ok()
         if host == "zdr.example.test":
@@ -193,7 +195,7 @@ def _catalog_by_name(body: dict) -> dict[str, dict]:
     ("name", "parameter_size", "size_bytes", "expected"),
     [
         ("llama3.2:latest", "3.2B", 2019393189, ("compact", True, "gpu")),
-        ("llama3.2", None, None, ("compact", True, "gpu")),
+        ("arbitrary-model", None, None, ("work", True, "gpu")),
         ("llama3.2:1b", None, None, ("compact", True, "gpu")),
         ("phi3:3b", None, None, ("compact", True, "gpu")),
         ("qwen2.5-coder:7b", "7.6B", 4683087332, ("work", True, "gpu")),
@@ -419,17 +421,48 @@ def test_select_unknown_local_model_is_422(admin_client, local_settings, upstrea
     assert resp.json()["detail"]["code"] == "model_not_in_catalog"
 
 
-def test_select_env_model_allowed_when_catalog_empty(admin_client, local_settings, upstream):
+def test_cannot_pin_env_model_when_catalog_empty(admin_client, local_settings, upstream):
     upstream.tags_mode = "down"  # never seen Ollama, catalog empty
-    ok = admin_client.post(
+    response = admin_client.post(
         "/api/local/models/select", json={"provider": "local", "model": "llama3.2"}
     )
-    assert ok.status_code == 200, ok.text
-    assert ok.json()["selected_model"] == "llama3.2"
-    bad = admin_client.post(
-        "/api/local/models/select", json={"provider": "local", "model": "qwen2.5-coder:7b"}
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "model_not_in_catalog"
+
+
+def test_admin_can_pin_openai_catalog_model_without_env_model(
+    admin_client, local_settings, monkeypatch
+):
+    model = "provider/CaseSensitiveModel"
+    local_settings.llm_model = ""
+
+    def handler(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(404)
+        assert request.url.path == "/v1/models"
+        assert request.headers["authorization"] == f"Bearer {LOCAL_KEY}"
+        return httpx.Response(200, json={"data": [{"id": model}]})
+
+    transport = httpx.MockTransport(handler)
+
+    def client_factory(*args, **kwargs):
+        return _REAL_HTTPX_CLIENT(*args, transport=transport, **kwargs)
+
+    monkeypatch.setattr(local_runtime.httpx, "Client", client_factory)
+
+    catalog = admin_client.get("/api/local/models").json()
+    assert catalog["selected_model"] == ""
+    assert list(_catalog_by_name(catalog)) == [model]
+    wrong_case = admin_client.post(
+        "/api/local/models/select", json={"provider": "local", "model": model.lower()}
     )
-    assert bad.status_code == 422
+    assert wrong_case.status_code == 422
+    selected = admin_client.post(
+        "/api/local/models/select", json={"provider": "local", "model": model}
+    )
+    assert selected.status_code == 200
+    assert selected.json()["selected_model"] == model
+    assert admin_client.get("/api/local/runtime").json()["llm_configured"] is True
 
 
 def test_select_zdr_unconfigured_is_422(admin_client, local_settings, upstream, db):
@@ -584,6 +617,16 @@ def test_resolve_target_falls_back_to_env_without_choice_row(db, local_settings)
     target = resolve_llm_target(db, local_settings)
     assert (target.provider, target.model, target.from_desk_choice) == ("local", "llama3.2", False)
     assert LOCAL_KEY not in repr(target)
+
+
+def test_missing_env_model_starts_without_default(db, local_settings):
+    db.query(LlmDeskChoice).delete()
+    local_settings.llm_model = ""
+
+    choice = ensure_llm_desk_choice(db, local_settings)
+    target = resolve_desk_target(db, local_settings)
+    assert choice.model == target.model == ""
+    assert not target.configured
 
 
 # ---------------------------------------------------------------------------

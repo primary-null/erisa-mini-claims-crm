@@ -52,7 +52,6 @@ class LocalHardwareHintOut(BaseModel):
     profile: str
     ram_gb_hint: int
     gpu_hint: str
-    recommended_model: str
     note: str
 
 
@@ -72,7 +71,7 @@ class LlmSlotsOut(BaseModel):
 class LocalRuntimeOut(BaseModel):
     provider: Literal["local", "zdr"]
     llm_configured: bool
-    llm_reachable: bool
+    llm_reachable: bool | None
     llm_model: str
     llm_timeout_seconds: int | float
     warmup_recommended: bool

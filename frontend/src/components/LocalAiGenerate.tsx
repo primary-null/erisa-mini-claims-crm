@@ -20,8 +20,7 @@ export function LocalAiGenerate({
   const [preparing, setPreparing] = useState(false);
   const hosted = runtime?.provider === "zdr";
   const needsWarmup = Boolean(
-    !hosted && runtime?.llm_configured &&
-      (!runtime.llm_reachable || runtime.warmup_recommended),
+    !hosted && runtime?.llm_configured && runtime.warmup_recommended,
   );
   const busy = pending || preparing || (!hosted && warming);
   const showTrace = Boolean(
@@ -29,17 +28,13 @@ export function LocalAiGenerate({
   );
 
   async function prepareRuntime() {
-    if (runtime?.llm_configured === false) {
-      throw new Error(hosted ? "Hosted ZDR is unconfigured." : "Local AI is unconfigured.");
-    }
     if (!needsWarmup) return;
 
     setPreparing(true);
     try {
-      const result = await warmup();
-      if (!result?.ok || !result.warm) {
-        throw new Error("Local AI warm-up did not complete.");
-      }
+      await warmup();
+    } catch {
+      // The generation endpoint reports any errors from the chat server.
     } finally {
       setPreparing(false);
     }

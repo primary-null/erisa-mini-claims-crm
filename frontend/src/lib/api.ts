@@ -1166,7 +1166,7 @@ export const api = {
     return {
       provider: raw.provider === "zdr" ? "zdr" : "local",
       llm_configured: asBoolean(raw.llm_configured, false),
-      llm_reachable: asBoolean(raw.llm_reachable, false),
+      llm_reachable: typeof raw.llm_reachable === "boolean" ? raw.llm_reachable : null,
       llm_model: asNullableString(raw.llm_model),
       llm_timeout_seconds: asNumber(raw.llm_timeout_seconds, 120),
       warmup_recommended: asBoolean(raw.warmup_recommended, false),

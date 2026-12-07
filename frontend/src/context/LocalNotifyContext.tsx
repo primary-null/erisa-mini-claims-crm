@@ -213,7 +213,7 @@ export function LocalNotifyProvider({
       setRuntime(next);
 
       if (prev === false && next.llm_reachable === true) {
-        const model = next.llm_model ?? "llama3.2";
+        const model = next.llm_model ?? "the selected model";
         pushToast(`Local AI is reachable (${model})`, "ok", true);
       } else if (prev === true && next.llm_reachable === false) {
         pushToast(
@@ -399,6 +399,8 @@ export function LocalNotifyProvider({
           parts.push(`eval_count ${res.eval_count}.`);
         }
         closing.push({ atMs: elapsedMs, text: parts.join(" ") });
+      } else if (res.ok) {
+        closing.push({ atMs: elapsedMs, text: "This AI server does not require warm-up." });
       } else {
         closing.push({
           atMs: elapsedMs,
@@ -410,7 +412,7 @@ export function LocalNotifyProvider({
       setWarmupTrace((trace) => ({
         startedAt,
         elapsedMs,
-        status: res.ok && res.warm ? "ok" : "fail",
+        status: res.ok ? "ok" : "fail",
         model: res.llm_model ?? model,
         lines: [...(trace?.lines ?? opening), ...closing],
       }));
@@ -432,7 +434,7 @@ export function LocalNotifyProvider({
           return next;
         });
         if (prev === false) {
-          const ready = res.llm_model ?? "llama3.2";
+          const ready = res.llm_model ?? "the selected model";
           pushToast(`Local AI is reachable (${ready})`, "ok", true);
         }
       }

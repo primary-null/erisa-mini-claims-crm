@@ -377,6 +377,20 @@ def call_chat_completions(
             )
         raise LlmUnavailableError(f"LLM upstream returned HTTP {response.status_code}.")
     if response.status_code >= 400:
+        model_missing = response.status_code == 404
+        if not model_missing:
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            error = body.get("error") if isinstance(body, dict) else None
+            if isinstance(error, dict):
+                model_missing = error.get("code") == "model_not_found"
+        if model_missing:
+            host = urlparse(url).hostname
+            raise LlmBadGatewayError(
+                f"Model '{active.model}' is not available on the AI server at {host}."
+            )
         if zdr:
             logger.warning("ZDR chat completion rejected with HTTP %s", response.status_code)
         raise LlmBadGatewayError(f"LLM upstream rejected request (HTTP {response.status_code}).")
@@ -492,11 +506,11 @@ T = TypeVar("T")
 
 # Outcome labels returned in X-Local-LLM-Warmup and audit details (never PHI).
 WARMUP_NOT_LOCAL = "not_local"
+WARMUP_NOT_APPLICABLE = "not_applicable"
 WARMUP_ALREADY_WARM = "already_warm"
 WARMUP_WARMED = "warmed"
 WARMUP_FAILED = "warmup_failed"
 
-LOCAL_LLM_UNREACHABLE = "local_llm_unreachable"
 LOCAL_LLM_UNAVAILABLE = "local_llm_unavailable"
 
 _LOOPBACK_HOSTNAMES = {"localhost"}
@@ -559,26 +573,28 @@ def _safe_warmup(settings: Settings) -> dict[str, Any]:
         return {"ok": False, "warm": False, "error": "warmup_error"}
 
 
-def _needs_warmup(runtime: dict[str, Any] | None) -> bool:
-    if runtime is None:
-        return True
-    return (not runtime.get("llm_reachable")) or bool(runtime.get("warmup_recommended"))
+def _skipped_warmup(runtime: dict[str, Any] | None, model: str) -> LocalWarmupOutcome | None:
+    if runtime and runtime["warmup_recommended"]:
+        return None
+    if runtime and runtime["llm_reachable"] and runtime["ollama_detected"]:
+        return LocalWarmupOutcome(status=WARMUP_ALREADY_WARM, llm_model=model, llm_reachable=True)
+    return LocalWarmupOutcome(status=WARMUP_NOT_APPLICABLE, llm_model=model)
 
 
 def ensure_local_llm_ready(settings: Settings) -> LocalWarmupOutcome:
     """Probe the loopback Ollama runtime and warm the configured model at most once.
 
-    Only non-PHI traffic happens here: GET /api/tags (15s cached) and the fixed
-    `{"prompt": "ok"}` warmup. Raises LocalLlmUnavailableError when warmup could
-    not reach Ollama at all, so the caller skips a second full LLM_TIMEOUT wait.
+    Probes and warmup send no claim or dashboard data. Chat is attempted
+    even when a probe or warmup fails.
     """
     model = settings.llm_model.strip()
     if not settings.llm_configured or not is_local_llm_endpoint(settings):
         return LocalWarmupOutcome(status=WARMUP_NOT_LOCAL, llm_model=model)
 
     runtime = _safe_runtime(settings)
-    if not _needs_warmup(runtime):
-        return LocalWarmupOutcome(status=WARMUP_ALREADY_WARM, llm_model=model, llm_reachable=True)
+    skipped = _skipped_warmup(runtime, model)
+    if skipped is not None:
+        return skipped
 
     contended = not _warmup_single_flight.acquire(blocking=False)
     if contended:
@@ -587,16 +603,17 @@ def ensure_local_llm_ready(settings: Settings) -> LocalWarmupOutcome:
         if contended:
             # Another request was warming while we waited; re-check before loading again.
             runtime = _safe_runtime(settings)
-            if not _needs_warmup(runtime):
-                return LocalWarmupOutcome(
-                    status=WARMUP_ALREADY_WARM, llm_model=model, llm_reachable=True
-                )
+            skipped = _skipped_warmup(runtime, model)
+            if skipped is not None:
+                return skipped
         warm = _safe_warmup(settings)
     finally:
         _warmup_single_flight.release()
 
     reachable_before = bool(runtime and runtime.get("llm_reachable"))
     if warm.get("ok"):
+        if not warm.get("warm"):
+            return LocalWarmupOutcome(status=WARMUP_NOT_APPLICABLE, llm_model=model)
         return LocalWarmupOutcome(
             status=WARMUP_WARMED,
             llm_model=model,
@@ -606,7 +623,7 @@ def ensure_local_llm_ready(settings: Settings) -> LocalWarmupOutcome:
         )
 
     error = str(warm.get("error") or "unknown")
-    outcome = LocalWarmupOutcome(
+    return LocalWarmupOutcome(
         status=WARMUP_FAILED,
         llm_model=model,
         llm_reachable=reachable_before,
@@ -614,17 +631,6 @@ def ensure_local_llm_ready(settings: Settings) -> LocalWarmupOutcome:
         warmup_ok=False,
         warmup_error=error,
     )
-    if error == "unreachable":
-        # Network failure, timeout, or 5xx from the same Ollama origin the chat
-        # call would hit. Fail closed now instead of burning another LLM_TIMEOUT.
-        raise LocalLlmUnavailableError(
-            LOCAL_LLM_UNREACHABLE,
-            f"Local AI ({model}) is not responding on this workstation. "
-            "Start Ollama and try again; claim and cash data are unaffected.",
-            outcome=outcome,
-        )
-    # e.g. http_404 (model not pulled): let the real call decide 502 vs 503.
-    return outcome
 
 
 def run_with_local_warmup(
@@ -643,7 +649,7 @@ def run_with_local_warmup(
     if active.provider == PROVIDER_ZDR:
         return generate(), LocalWarmupOutcome(status=WARMUP_NOT_LOCAL, llm_model=active.model)
     outcome = ensure_local_llm_ready(settings_for_local_model(settings, active.model))
-    if outcome.status == WARMUP_NOT_LOCAL:
+    if outcome.status in (WARMUP_NOT_LOCAL, WARMUP_NOT_APPLICABLE):
         return generate(), outcome
     try:
         return generate(), outcome

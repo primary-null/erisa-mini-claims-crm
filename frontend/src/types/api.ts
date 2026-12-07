@@ -451,7 +451,7 @@ export interface LocalModels {
 export interface LocalRuntime {
   provider?: ModelProvider;
   llm_configured: boolean;
-  llm_reachable: boolean;
+  llm_reachable: boolean | null;
   llm_model: string | null;
   llm_timeout_seconds: number;
   warmup_recommended: boolean;

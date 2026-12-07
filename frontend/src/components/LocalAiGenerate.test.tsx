@@ -64,18 +64,14 @@ describe("LocalAiGenerate", () => {
     expect(warmup).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { reachable: false, recommended: false },
-    { reachable: true, recommended: true },
-  ])("waits for warm-up before generating (%o)", async ({ reachable, recommended }) => {
+  it("waits for recommended warm-up before generating", async () => {
     let finishWarmup!: (result: LocalWarmupResponse) => void;
     const warmup = vi.spyOn(api, "warmupLocalRuntime").mockImplementation(
       () => new Promise((resolve) => { finishWarmup = resolve; }),
     );
     const { generate, user } = await renderAction({
       ...readyRuntime,
-      llm_reachable: reachable,
-      warmup_recommended: recommended,
+      warmup_recommended: true,
     });
 
     await user.click(screen.getByRole("button", { name: "Generate Summary" }));
@@ -98,7 +94,7 @@ describe("LocalAiGenerate", () => {
     expect(warmup).not.toHaveBeenCalled();
   });
 
-  it("uses the page fallback when local AI is unconfigured", async () => {
+  it("calls generation to get the backend detail when local AI is unconfigured", async () => {
     const warmup = vi.spyOn(api, "warmupLocalRuntime");
     const { generate, onError, user } = await renderAction({
       ...readyRuntime,
@@ -109,26 +105,22 @@ describe("LocalAiGenerate", () => {
 
     await user.click(screen.getByRole("button", { name: "Generate Summary" }));
 
-    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
     expect(warmup).not.toHaveBeenCalled();
-    expect(generate).not.toHaveBeenCalled();
+    expect(generate).toHaveBeenCalledOnce();
   });
 
-  it("allows a retry after warm-up fails", async () => {
+  it.each([false, true])("generates after warm-up returns ok=%s without warming", async (ok) => {
     const warmup = vi.spyOn(api, "warmupLocalRuntime")
-      .mockResolvedValueOnce({ ok: false, warm: false, llm_model: "llama3.2" })
-      .mockResolvedValueOnce({ ok: true, warm: true, llm_model: "llama3.2" });
+      .mockResolvedValue({ ok, warm: false, llm_model: "llama3.2" });
     const { generate, onError, user } = await renderAction({
       ...readyRuntime,
       warmup_recommended: true,
     });
 
     await user.click(screen.getByRole("button", { name: "Generate Summary" }));
-    expect(onError).toHaveBeenCalledTimes(1);
-    expect(generate).not.toHaveBeenCalled();
-
-    await user.click(screen.getByRole("button", { name: "Generate Summary" }));
-    expect(warmup).toHaveBeenCalledTimes(2);
-    expect(generate).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(generate).toHaveBeenCalledOnce());
+    expect(warmup).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
   });
 });

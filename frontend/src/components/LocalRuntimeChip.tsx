@@ -14,7 +14,7 @@ export function LocalRuntimeChip({ manualWarmup = false }: LocalRuntimeChipProps
   const { runtime, warming, warmup } = useLocalNotify();
 
   const configured = Boolean(runtime?.llm_configured);
-  const reachable = Boolean(runtime?.llm_reachable);
+  const reachable = runtime?.llm_reachable;
   const warmupRecommended = Boolean(runtime?.warmup_recommended);
   const model = runtime?.llm_model;
   const hosted = runtime?.provider === "zdr";
@@ -26,6 +26,9 @@ export function LocalRuntimeChip({ manualWarmup = false }: LocalRuntimeChipProps
   if (!configured) {
     toneClass = "tone-dim";
     statusLabel = `${providerLabel} off`;
+  } else if (reachable == null) {
+    toneClass = "tone-dim";
+    statusLabel = `${providerLabel} status unknown`;
   } else if (!reachable || warmupRecommended) {
     toneClass = "tone-warn";
     statusLabel = hosted ? "Hosted ZDR unreachable" : "Local AI cold";

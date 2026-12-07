@@ -1,11 +1,7 @@
-"""Local Ollama runtime inspection, model catalog, and warmup service (no PHI, no secrets).
+"""OpenAI-compatible runtime inspection, model catalog, and optional Ollama warmup.
 
-Two caches:
-
-* In-process: ``GET {origin}/api/tags`` is cached for 15s per Ollama origin.
-* SQLite (``llm_model_catalog``): every successful tags read is upserted so
-  the desk still lists the last-known installed models after a uvicorn
-  restart or while Ollama is down. A failed probe never deletes rows.
+Model-list reads are cached in process for 15s. SQLite retains the last-known
+catalog across restarts and failed probes.
 """
 
 from __future__ import annotations
@@ -62,11 +58,9 @@ HARDWARE_HINT: dict[str, Any] = {
     "profile": "local-workstation",
     "ram_gb_hint": 16,
     "gpu_hint": "consumer GPU, limited VRAM",
-    "recommended_model": "llama3.2",
     "note": (
-        "Compact (llama3.2) and work (qwen2.5-coder:7b) tiers are meant to fit a "
-        "typical 8 GiB-class GPU; bulk (gemma4:26b) stays selectable but often "
-        "spills to CPU and warms slowly"
+        "Compact and work tiers are meant to fit a typical 8 GiB-class GPU. "
+        "Bulk models often spill to CPU and warm slowly."
     ),
 }
 
@@ -80,7 +74,6 @@ class _TagsEntry:
 
 @dataclass(frozen=True)
 class TagsProbe:
-    reachable: bool
     cached: bool
     models: tuple[dict[str, Any], ...] | None = None
     fetched_at: datetime | None = None
@@ -89,6 +82,7 @@ class TagsProbe:
 _cache_lock = threading.Lock()
 _tags_cache: dict[str, _TagsEntry] = {}
 _remote_probe_cache: dict[str, tuple[float, bool]] = {}
+_openai_models_cache: dict[str, _TagsEntry] = {}
 _warm_models: set[tuple[str, str]] = set()
 
 
@@ -111,12 +105,13 @@ def clear_runtime_cache() -> None:
     with _cache_lock:
         _tags_cache.clear()
         _remote_probe_cache.clear()
+        _openai_models_cache.clear()
         _warm_models.clear()
 
 
 def derive_ollama_origin(llm_base_url: str) -> str:
     """Derive the Ollama server origin by stripping a trailing /v1 path segment."""
-    trimmed = llm_base_url.strip().rstrip("/")
+    trimmed = normalize_openai_base(llm_base_url)
     if trimmed.lower().endswith("/v1"):
         return trimmed[:-3].rstrip("/")
     return trimmed
@@ -164,7 +159,7 @@ def probe_ollama_tags(
     with _cache_lock:
         cached = _tags_cache.get(origin)
         if cached is not None and (current_time - cached.monotonic_at) < TAGS_CACHE_TTL_SECONDS:
-            return TagsProbe(True, True, cached.models, cached.fetched_at)
+            return TagsProbe(True, cached.models, cached.fetched_at)
 
     tags_url = f"{origin}/api/tags"
     try:
@@ -175,15 +170,10 @@ def probe_ollama_tags(
                 response = client.get(tags_url)
     except httpx.HTTPError as exc:
         logger.warning("Local Ollama tags probe failed for %s: %s", origin, type(exc).__name__)
-        return TagsProbe(False, False)
+        return TagsProbe(False)
 
-    if not (200 <= response.status_code < 300):
-        logger.warning(
-            "Local Ollama tags probe returned HTTP %s for %s",
-            response.status_code,
-            origin,
-        )
-        return TagsProbe(False, False)
+    if not response.is_success:
+        return TagsProbe(False)
 
     try:
         models = _extract_models(response.json())
@@ -193,18 +183,49 @@ def probe_ollama_tags(
     entry = _TagsEntry(current_time, utc_now(), models)
     with _cache_lock:
         _tags_cache[origin] = entry
-    return TagsProbe(True, False, entry.models, entry.fetched_at)
+    return TagsProbe(False, entry.models, entry.fetched_at)
 
 
-def check_ollama_tags(
-    origin: str,
+def probe_openai_models(
+    target: LlmTarget,
     *,
     http_client: httpx.Client | None = None,
     now: float | None = None,
-) -> tuple[bool, bool]:
-    """Probe GET {origin}/api/tags. Returns (llm_reachable, ollama_tags_cached)."""
-    probe = probe_ollama_tags(origin, http_client=http_client, now=now)
-    return probe.reachable, probe.cached
+) -> _TagsEntry | None:
+    """Read model IDs from GET /models. None means the probe was inconclusive."""
+    base = normalize_openai_base(target.base_url)
+    current_time = time.monotonic() if now is None else now
+    with _cache_lock:
+        cached = _openai_models_cache.get(base)
+        if cached is not None and current_time - cached.monotonic_at < TAGS_CACHE_TTL_SECONDS:
+            return cached
+
+    headers = {"Authorization": f"Bearer {target.api_key}"} if target.api_key else {}
+    url = f"{base}/models"
+    try:
+        if http_client is not None:
+            response = http_client.get(url, headers=headers, timeout=TAGS_PROBE_TIMEOUT_SECONDS)
+        else:
+            with httpx.Client(timeout=TAGS_PROBE_TIMEOUT_SECONDS) as client:
+                response = client.get(url, headers=headers)
+        if not response.is_success:
+            return None
+        payload = response.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        return None
+    models = tuple(
+        {"name": item["id"]}
+        for item in data
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
+    )
+    entry = _TagsEntry(current_time, utc_now(), models)
+    with _cache_lock:
+        _openai_models_cache[base] = entry
+    return entry
 
 
 def check_zdr_reachable(
@@ -286,7 +307,7 @@ def classify_model(
     """Return (tier, fits_vram_hint, icon_hint) for a local Ollama model.
 
     Signal order: details.parameter_size ("3.2B") > size tag in the name
-    (":7b", ":26b") > llama3.2 family name > on-disk size > default work.
+    (":7b", ":26b") > on-disk size > default work.
     Bulk models are still listed and selectable; they just do not fit VRAM.
     """
     billions = _billions_from_parameter_size(parameter_size)
@@ -294,8 +315,6 @@ def classify_model(
         billions = _billions_from_name(name)
     if billions is not None:
         tier = _tier_from_billions(billions)
-    elif "3.2" in name.lower():
-        tier = TIER_COMPACT
     elif size_bytes is not None:
         if size_bytes <= 3 * 1024**3:
             tier = TIER_COMPACT
@@ -311,7 +330,7 @@ def classify_model(
 
 
 def canonical_model_name(name: str) -> str:
-    """Ollama treats ``llama3.2`` and ``llama3.2:latest`` as the same model."""
+    """Apply Ollama's case and default-tag rules when matching installed models."""
     trimmed = name.strip().lower()
     if trimmed and ":" not in trimmed.rsplit("/", 1)[-1]:
         return f"{trimmed}:latest"
@@ -342,7 +361,7 @@ def _upsert_catalog_row(db: Session, values: dict[str, Any]) -> None:
 def sync_local_catalog(
     db: Session, models: tuple[dict[str, Any], ...], seen_at: datetime
 ) -> None:
-    """Upsert models from an authoritative /api/tags read and drop ones no longer installed.
+    """Upsert models from a successful model listing and drop ones no longer served.
 
     Only called after a successful, parseable tags response: an outage or a
     malformed payload never removes last-known rows.
@@ -414,6 +433,7 @@ def sync_zdr_catalog(db: Session, settings: Settings) -> None:
 class CatalogRefresh:
     llm_reachable: bool
     ollama_tags_cached: bool
+    is_ollama: bool
 
 
 def refresh_catalog(
@@ -423,18 +443,25 @@ def refresh_catalog(
     http_client: httpx.Client | None = None,
     now: float | None = None,
 ) -> CatalogRefresh:
-    """Probe Ollama (15s cache) and persist what it reports; sync the ZDR row. Commits."""
+    """Persist model IDs from the configured server and sync the ZDR row. Commits."""
     reachable = False
     cached = False
+    is_ollama = False
     if settings.llm_base_url.strip():
         origin = derive_ollama_origin(settings.llm_base_url)
         probe = probe_ollama_tags(origin, http_client=http_client, now=now)
-        reachable, cached = probe.reachable, probe.cached
-        if probe.reachable and probe.models is not None and probe.fetched_at is not None:
+        is_ollama = probe.models is not None
+        if probe.models is not None and probe.fetched_at is not None:
             sync_local_catalog(db, probe.models, probe.fetched_at)
+            reachable, cached = True, probe.cached
+        else:
+            entry = probe_openai_models(env_local_target(settings), http_client=http_client, now=now)
+            if entry is not None and entry.models is not None:
+                sync_local_catalog(db, entry.models, entry.fetched_at)
+                reachable = True
     sync_zdr_catalog(db, settings)
     db.commit()
-    return CatalogRefresh(reachable, cached)
+    return CatalogRefresh(reachable, cached, is_ollama)
 
 
 def _tier_rank(tier: str) -> int:
@@ -461,7 +488,7 @@ def build_models_envelope(
 ) -> dict[str, Any]:
     """GET /api/local/models body. Never includes URLs or keys."""
     choice = get_desk_choice(db)
-    if choice is not None:
+    if choice is not None and choice.admin_set:
         provider = choice.provider
         selected = choice.model
     else:
@@ -559,19 +586,17 @@ def select_desk_model(
         local_rows = list(
             db.scalars(select(LlmModelCatalog).where(LlmModelCatalog.source == PROVIDER_LOCAL))
         )
-        wanted = canonical_model_name(requested)
-        match = next((r for r in local_rows if canonical_model_name(r.name) == wanted), None)
-        env_model = settings.llm_model.strip()
-        if match is not None:
-            chosen = match.name
-        elif not local_rows and env_model and canonical_model_name(env_model) == wanted:
-            chosen = env_model
-        else:
+        match = next((row for row in local_rows if row.name == requested), None)
+        if match is None and refresh.is_ollama:
+            wanted = canonical_model_name(requested)
+            match = next((row for row in local_rows if canonical_model_name(row.name) == wanted), None)
+        if match is None:
             raise ModelSelectionError(
                 422,
                 "model_not_in_catalog",
-                "Model is not installed in the local Ollama catalog.",
+                "Model is not listed in the configured AI server's catalog.",
             )
+        chosen = match.name
     else:  # pragma: no cover - pydantic Literal blocks this at the route
         raise ModelSelectionError(422, "invalid_provider", "Unknown provider.")
 
@@ -611,6 +636,7 @@ def get_local_runtime(
     timeout_val = _format_timeout(settings.llm_timeout_seconds)
     tags_cached = False
     warmup_recommended = False
+    ollama_detected = False
 
     if not configured:
         reachable = False
@@ -618,10 +644,15 @@ def get_local_runtime(
         reachable = check_zdr_reachable(active, http_client=http_client, now=now)
     else:
         origin = derive_ollama_origin(active.base_url)
-        reachable, tags_cached = check_ollama_tags(origin, http_client=http_client, now=now)
-        with _cache_lock:
-            is_warm = (origin, active.model) in _warm_models
-        warmup_recommended = bool(reachable and not is_warm)
+        probe = probe_ollama_tags(origin, http_client=http_client, now=now)
+        if probe.models is not None:
+            ollama_detected = True
+            reachable, tags_cached = True, probe.cached
+            with _cache_lock:
+                warmup_recommended = (origin, active.model) not in _warm_models
+        else:
+            entry = probe_openai_models(active, http_client=http_client, now=now)
+            reachable = True if entry is not None else None
 
     return {
         "provider": active.provider,
@@ -630,6 +661,7 @@ def get_local_runtime(
         "llm_model": active.model if configured else "",
         "llm_timeout_seconds": timeout_val,
         "warmup_recommended": warmup_recommended,
+        "ollama_detected": ollama_detected,
         "cache": {
             "ollama_tags_cached": tags_cached,
             "ttl_seconds": TAGS_CACHE_TTL_SECONDS,
@@ -676,7 +708,7 @@ def warmup_local_llm(
 ) -> dict[str, Any]:
     """Preload the selected Ollama model with a minimal non-PHI generate request.
 
-    ZDR is remote: nothing to load, so no Ollama call is made.
+    Servers without an Ollama tags response have no applicable warmup.
     """
     active = _target_for(settings, db, target)
     if active.is_zdr:
@@ -689,6 +721,9 @@ def warmup_local_llm(
 
     origin = derive_ollama_origin(active.base_url)
     model = active.model
+    if probe_ollama_tags(origin, http_client=http_client).models is None:
+        return {"ok": True, "llm_model": model, "warm": False}
+
     generate_url = f"{origin}/api/generate"
     payload = {"model": model, "prompt": "ok", "stream": False}
 

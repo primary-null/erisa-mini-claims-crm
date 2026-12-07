@@ -307,9 +307,8 @@ export function AdminPage() {
           <h2 className="text-sm font-semibold text-ink">Desk users</h2>
           <p className="mt-0.5 text-xs text-dim">
             Promote a person when they earn more access. Default split pairing is
-            a starting workflow; they can still change it in Settings. Horsepower
-            is a grant, not a rank: desk default is llama3.2 for everyone until
-            you raise it.
+            a starting workflow; they can still change it in Settings. Users
+            share the desk model until you assign them another model.
           </p>
         </div>
         <div className="overflow-x-auto">
