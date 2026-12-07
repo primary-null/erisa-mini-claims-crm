@@ -15,7 +15,7 @@ import {
   SearchX,
 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
-import { formatDate, formatUsd } from "../lib/format";
+import { deadlineApplies, formatDate, formatUsd } from "../lib/format";
 import {
   CLAIM_STATUSES,
   isPinned,
@@ -168,7 +168,10 @@ export function WorkQueuePage() {
   const total = data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const loadedCritical = view === "today" && !claimsQuery.isPlaceholderData
-    ? items.filter(({ days_until_deadline: days }) => days !== null && days >= 0 && days <= 14)
+    ? items.filter(
+        ({ status, days_until_deadline: days }) =>
+          deadlineApplies(status) && days !== null && days >= 0 && days <= 14,
+      )
     : [];
   const loadedCriticalBalance = loadedCritical.reduce(
     (sum, claim) => sum + claim.remaining_owed_cents, 0,
@@ -679,7 +682,9 @@ function ClaimRow({
       <div>Verified paid {formatUsd(claim.paid_amount_cents)} / expected {formatUsd(claim.expected_amount_cents)}</div>
       <div>Remaining owed {formatUsd(claim.remaining_owed_cents)}</div>
       <div>
-        {claim.days_until_deadline === null
+        {!deadlineApplies(claim.status)
+          ? "Appeal filed, filing deadline met"
+          : claim.days_until_deadline === null
           ? "Deadline unknown"
           : claim.days_until_deadline < 0
             ? `${Math.abs(claim.days_until_deadline)}d past deadline`

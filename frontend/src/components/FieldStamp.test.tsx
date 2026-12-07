@@ -116,6 +116,36 @@ describe("DeadlineBadge Closed rule", () => {
     expect(screen.getByText("Closed")).toBeInTheDocument();
   });
 
+  it.each([-12, 5])(
+    "shows an Appealed claim as filed, never expired or urgent (%i days)",
+    (daysUntil) => {
+      render(
+        <DeadlineBadge
+          appealDeadline="2026-11-25"
+          daysUntil={daysUntil}
+          status="Appealed"
+          needsDateCheck={false}
+          remainingOwedCents={5000}
+        />,
+      );
+      expect(screen.getByText("Appeal filed")).toBeInTheDocument();
+      expect(screen.queryByText(/Expired|Critical|Urgent/)).toBeNull();
+    },
+  );
+
+  it("still counts down for In Review", () => {
+    render(
+      <DeadlineBadge
+        appealDeadline="2026-11-25"
+        daysUntil={-12}
+        status="In Review"
+        needsDateCheck={false}
+        remainingOwedCents={5000}
+      />,
+    );
+    expect(screen.getByText("Expired 12d ago")).toBeInTheDocument();
+  });
+
   it("does not close Paid with $0 matched cash", () => {
     render(
       <DeadlineBadge

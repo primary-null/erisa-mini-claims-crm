@@ -220,6 +220,15 @@ export function needsZeroCashAck(paidAmountCents: number | null | undefined): bo
   return (paidAmountCents ?? 0) <= 0;
 }
 
+/**
+ * Whether the 180-day appeal filing deadline still drives a claim's urgency. Once the
+ * appeal is filed the deadline is met, so an Appealed claim is never urgent or expired.
+ * Mirrors ``deadline_applies`` on the server.
+ */
+export function deadlineApplies(status: string): boolean {
+  return status !== "Appealed";
+}
+
 export function heldPaymentReason(flags: readonly string[]): string {
   if (flags.length === 0) return NO_MATCHING_CLAIM_REASON;
   return flags.map((flag) => humanizeFlagCode(flag).label).join("; ");

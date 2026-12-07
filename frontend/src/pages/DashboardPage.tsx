@@ -267,10 +267,8 @@ export function DashboardPage() {
                   id: "open",
                   label: "Open pipeline",
                   value: kpis ? formatUsd(kpis.open_balance_cents) : "—",
-                  hint: kpis
-                    ? `${kpis.recovery_rate_pct.toFixed(1)}% recovered of active pipeline`
-                    : "Remaining owed on open claims",
-                  detail: kpis && `${formatUsd(kpis.open_balance_cents)} remaining on open claims. ${kpis.recovery_rate_pct.toFixed(1)}% recovered of active pipeline.`,
+                  hint: "Remaining owed on open claims, all time",
+                  detail: kpis && `${formatUsd(kpis.open_balance_cents)} still owed on open claims, whichever month is selected.`,
                 },
                 {
                   id: "quarantine",

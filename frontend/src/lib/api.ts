@@ -1,5 +1,6 @@
 import {
   computeDaysUntil,
+  deadlineApplies,
   formatMonthLabel,
   heldPaymentReason,
   humanizeFlagCode,
@@ -632,6 +633,7 @@ export const api = {
     const fallbackCritical = items.filter(
       (c) =>
         openStatuses.has(c.status) &&
+        deadlineApplies(c.status) &&
         c.days_until_deadline !== null &&
         c.days_until_deadline >= 0 &&
         c.days_until_deadline <= 14,
@@ -1031,12 +1033,6 @@ export const api = {
         kpisRec.remaining_owed_cents,
       Math.max(0, totalExpected - totalRecovered),
     );
-    const denominator =
-      totalExpected > 0 ? totalExpected : totalRecovered + openBalance;
-    const computedRate =
-      denominator > 0
-        ? Math.round((totalRecovered / denominator) * 1000) / 10
-        : 0;
 
     const resolvedMonth = asNullableString(raw.month ?? month ?? null);
     const availableMonthsSet = new Set<string>(
@@ -1067,7 +1063,6 @@ export const api = {
           0,
         ),
         open_balance_cents: openBalance,
-        recovery_rate_pct: asNumber(kpisRec.recovery_rate_pct, computedRate),
         open_claims_count: asNumber(
           kpisRec.open_claims_count ?? kpisRec.open_claims,
           0,

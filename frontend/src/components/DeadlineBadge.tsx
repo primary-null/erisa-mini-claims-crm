@@ -1,5 +1,5 @@
 import { CheckCircle2 } from "lucide-react";
-import { formatDate } from "../lib/format";
+import { deadlineApplies, formatDate } from "../lib/format";
 import type { DataQualityFlag } from "../types/api";
 import { FlagList, flagTone } from "./FieldStamp";
 import { useHoverMetric } from "./HoverMetric";
@@ -52,6 +52,25 @@ export function DeadlineBadge({
         <span>Closed</span>
         {hover.popover}
       </span>
+    );
+  }
+
+  if (!deadlineApplies(status)) {
+    return (
+      <div className="inline-flex flex-col items-start gap-0.5">
+        <span
+          {...markProps}
+          className={`mark-hairline py-px text-[11px] font-semibold tone-ok text-ok ${flagMark}`}
+        >
+          Appeal filed
+          {hover.popover}
+        </span>
+        {showDate && appealDeadline && (
+          <span className="pl-2 font-mono text-[10px] text-dim">
+            Filing deadline {formatDate(appealDeadline)}
+          </span>
+        )}
+      </div>
     );
   }
 

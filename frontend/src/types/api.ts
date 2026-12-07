@@ -341,7 +341,6 @@ export interface DashboardRecoveryResponse {
     total_expected_cents: number;
     total_billed_cents: number;
     open_balance_cents: number;
-    recovery_rate_pct: number;
     open_claims_count: number;
     paid_claims_count: number;
     critical_claims_count: number;
