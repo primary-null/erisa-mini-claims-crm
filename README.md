@@ -1,5 +1,7 @@
 # ERISA Recovery Mini Claims CRM
 
+[![CI](https://github.com/primary-null/erisa-mini-claims-crm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/primary-null/erisa-mini-claims-crm/actions/workflows/ci.yml)
+
 A claims desk for denied and underpaid hospital accounts: integer-cent ledger, work-queue views, CSV import traps, and optional PHI-scrubbed local AI.
 
 See [DECISIONS.md](DECISIONS.md) for the sample CSV audit and merge rules, and [API_CONTRACT.md](API_CONTRACT.md) for the HTTP contract.
