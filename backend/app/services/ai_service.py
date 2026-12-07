@@ -282,7 +282,7 @@ def call_chat_completions(
     settings: Settings,
     http_client: httpx.Client | None = None,
     target: LlmTarget | None = None,
-) -> str:
+) -> str | None:
     """Invoke OpenAI-compatible POST {base}/chat/completions with no tools and strict timeouts.
 
     ``target`` is the desk's active provider/model (see llm_target.resolve_llm_target);
@@ -310,7 +310,6 @@ def call_chat_completions(
     payload = {
         "model": active.model,
         "messages": messages,
-        "temperature": 0.1,
     }
 
     try:
@@ -369,15 +368,17 @@ def call_chat_completions(
     try:
         data = response.json()
         content = data["choices"][0]["message"]["content"]
-    except (ValueError, KeyError, IndexError, TypeError) as exc:
-        raise LlmBadGatewayError("Invalid response structure from LLM provider.") from exc
+    except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+        return None
 
     if not isinstance(content, str) or not content.strip():
-        raise LlmBadGatewayError("LLM provider returned empty content.")
+        return None
     return content.strip()
 
 
-def _parse_json_or_fallback(raw_text: str) -> dict | None:
+def _parse_json_or_fallback(raw_text: str | None) -> dict:
+    if raw_text is None:
+        return {}
     cleaned = raw_text.strip()
     if cleaned.startswith("```"):
         lines = cleaned.splitlines()
@@ -385,9 +386,20 @@ def _parse_json_or_fallback(raw_text: str) -> dict | None:
             cleaned = "\n".join(lines[1:-1]).strip()
     try:
         parsed = json.loads(cleaned)
-        return parsed if isinstance(parsed, dict) else None
-    except ValueError:
-        return None
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, RecursionError):
+        return {}
+
+
+def _model_text_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str) and item.strip()]
+
+
+def _clean_model_text(text: str) -> str:
+    # JSON decoders can accept escaped lone surrogates that cannot be sent as UTF-8.
+    return scrub_phi(text.strip().encode("utf-8", errors="replace").decode("utf-8"))
 
 
 def generate_claim_ai_summary(
@@ -405,17 +417,17 @@ def generate_claim_ai_summary(
     )
     parsed = _parse_json_or_fallback(raw)
 
-    if parsed and isinstance(parsed.get("summary"), str):
-        summary = scrub_phi(parsed["summary"].strip())
-        bullets = [scrub_phi(str(b)) for b in parsed.get("bullets", []) if str(b).strip()]
-        next_steps = [scrub_phi(str(s)) for s in parsed.get("next_steps", []) if str(s).strip()]
-    else:
-        summary = scrub_phi(raw)
-        bullets = []
-        next_steps = []
-
-    if advisory_conflicts_with_ledger([summary, *bullets, *next_steps], detail):
+    summary = parsed.get("summary")
+    bullets = _model_text_list(parsed.get("bullets"))
+    next_steps = _model_text_list(parsed.get("next_steps"))
+    if not isinstance(summary, str) or not summary.strip() or advisory_conflicts_with_ledger(
+        [summary, *bullets, *next_steps], detail
+    ):
         summary, bullets, next_steps = _fallback_claim_summary(detail)
+    else:
+        summary = _clean_model_text(summary)
+        bullets = [_clean_model_text(item) for item in bullets]
+        next_steps = [_clean_model_text(item) for item in next_steps]
 
     return ClaimAiSummaryOut(
         claim_id=detail.id,
@@ -448,15 +460,15 @@ def generate_dashboard_ai_narrative(
     )
     parsed = _parse_json_or_fallback(raw)
 
-    if parsed and isinstance(parsed.get("narrative"), str):
-        narrative = scrub_phi(parsed["narrative"].strip())
-        highlights = [scrub_phi(str(h)) for h in parsed.get("highlights", []) if str(h).strip()]
-    else:
-        narrative = scrub_phi(raw)
-        highlights = []
-
-    if advisory_conflicts_with_dashboard([narrative, *highlights], dashboard):
+    narrative = parsed.get("narrative")
+    highlights = _model_text_list(parsed.get("highlights"))
+    if not isinstance(narrative, str) or not narrative.strip() or advisory_conflicts_with_dashboard(
+        [narrative, *highlights], dashboard
+    ):
         narrative, highlights = _fallback_dashboard_narrative(dashboard)
+    else:
+        narrative = _clean_model_text(narrative)
+        highlights = [_clean_model_text(item) for item in highlights]
 
     return DashboardAiNarrativeOut(
         month=dashboard.month,

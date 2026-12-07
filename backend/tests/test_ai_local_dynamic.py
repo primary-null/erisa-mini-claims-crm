@@ -185,6 +185,50 @@ def test_chat_timeout_returns_503_without_probes(auth_client, local_settings, mo
     assert stub.kinds() == ["chat"]
 
 
+@pytest.mark.parametrize(
+    ("completion", "claim_bullets", "claim_steps", "dashboard_highlights"),
+    [
+        ({"bullets": None, "next_steps": 7, "highlights": None}, [], [], []),
+        (
+            {"bullets": "no list", "next_steps": [None, " Follow up "], "highlights": [{}, "Review"]},
+            [], ["Follow up"], ["Review"],
+        ),
+        ({"summary": 42, "narrative": None}, None, None, None),
+        ({}, None, None, None),
+        ("plain text", None, None, None),
+        (None, None, None, None),
+    ],
+)
+def test_chat_handles_unexpected_completion_shapes(
+    auth_client, local_settings, h04_claim_id, monkeypatch,
+    completion, claim_bullets, claim_steps, dashboard_highlights,
+):
+    def handler(request):
+        assert request.url.path == "/v1/chat/completions"
+        assert set(json.loads(request.content)) == {"model", "messages"}
+        if completion is None:
+            return httpx.Response(200, text="not a JSON envelope")
+        if isinstance(completion, str):
+            return httpx.Response(200, json={"choices": [{"message": {"content": completion}}]})
+        if claim_bullets is None:
+            return _chat_ok(completion)
+        return _chat_ok({"summary": "Review is pending.", "narrative": "Recovery is steady.", **completion})
+
+    _patch_httpx(monkeypatch, handler)
+    claim = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
+    dashboard = auth_client.post("/api/dashboard/ai-narrative", json={"month": "2026-11"})
+    assert claim.status_code == dashboard.status_code == 200
+    if claim_bullets is None:
+        assert claim.json()["summary"].startswith("Workflow status is In Review")
+        assert dashboard.json()["narrative"].startswith("Matched recoveries total")
+    else:
+        assert claim.json()["summary"] == "Review is pending."
+        assert claim.json()["bullets"] == claim_bullets
+        assert claim.json()["next_steps"] == claim_steps
+        assert dashboard.json()["narrative"] == "Recovery is steady."
+        assert dashboard.json()["highlights"] == dashboard_highlights
+
+
 @pytest.mark.parametrize("status", [400, 404])
 def test_missing_model_has_actionable_502(
     auth_client, db, local_settings, h04_claim_id, monkeypatch, status
