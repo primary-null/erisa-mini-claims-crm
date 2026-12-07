@@ -2,16 +2,25 @@
 
 import ipaddress
 import logging
+import secrets
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 
-# Placeholder shipped in .env.example. Fine for a laptop demo, never for a real deployment.
+# Legacy placeholder from older .env.example files. Treated the same as an empty value.
 DEFAULT_JWT_SECRET = "change-me-in-local-dev-32bytes-min"
+
+
+@lru_cache
+def ephemeral_jwt_secret() -> str:
+    """Random signing key generated once per process (sessions reset on restart)."""
+    return secrets.token_urlsafe(48)
 
 
 class Settings(BaseSettings):
@@ -25,8 +34,11 @@ class Settings(BaseSettings):
 
     app_name: str = "ERISA Recovery Mini Claims CRM"
     database_url: str = "sqlite:///./erisa_crm.db"
+    # IANA zone the business runs in. "Today" and appeal deadlines use this zone, not UTC.
+    business_tz: str = "America/Chicago"
 
-    jwt_secret_key: str = DEFAULT_JWT_SECRET
+    # Empty (or the old placeholder) means "generate a random per-process key".
+    jwt_secret_key: str = ""
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 480
     cookie_name: str = "erisa_access_token"
@@ -55,6 +67,24 @@ class Settings(BaseSettings):
     twilio_auth_token: str = ""
     twilio_from_e164: str = ""
     public_base_url: str = "http://127.0.0.1:8000"
+
+    @field_validator("business_tz")
+    @classmethod
+    def _valid_business_tz(cls, value: str) -> str:
+        name = value.strip()
+        try:
+            ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+            raise ValueError(
+                f"BUSINESS_TZ {value!r} is not a known IANA time zone (e.g. America/Chicago)"
+            ) from exc
+        return name
+
+    @model_validator(mode="after")
+    def _fill_jwt_secret(self) -> "Settings":
+        if not self.jwt_secret_key.strip() or self.jwt_secret_key == DEFAULT_JWT_SECRET:
+            self.jwt_secret_key = ephemeral_jwt_secret()
+        return self
 
     @property
     def llm_configured(self) -> bool:
@@ -98,23 +128,17 @@ def get_settings() -> Settings:
 
 
 def check_jwt_secret(settings: Settings) -> None:
-    """Refuse the placeholder signing key on secure deployments; warn in local dev.
+    """Warn when the signing key was generated for this process.
 
-    Anyone who knows the placeholder can forge a session cookie, so a deployment
-    that sets COOKIE_SECURE=true (served over HTTPS) must not start with it.
+    A blank JWT_SECRET_KEY (or the old placeholder) is replaced by a random key at
+    settings load. That is safe, but every session is invalidated on restart and
+    separate worker processes will not accept each other's cookies.
     """
-    if settings.jwt_secret_key != DEFAULT_JWT_SECRET:
-        return
-    if settings.cookie_secure:
-        raise RuntimeError(
-            "JWT_SECRET_KEY is still the .env.example placeholder. Set a random value "
-            "(python -c \"import secrets; print(secrets.token_urlsafe(48))\") "
-            "before running with COOKIE_SECURE=true."
+    if settings.jwt_secret_key == ephemeral_jwt_secret():
+        logger.warning(
+            "JWT_SECRET_KEY is not set; generated a random per-process signing key. "
+            "Sessions reset on restart. Set a persistent value for anything beyond a local demo."
         )
-    logger.warning(
-        "JWT_SECRET_KEY is the .env.example placeholder. Acceptable for local demo only; "
-        "set a random value before exposing this API."
-    )
 
 
 def resolve_repo_data_dir() -> Path:

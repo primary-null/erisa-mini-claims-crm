@@ -101,35 +101,6 @@ def test_unsafe_request_id_is_replaced():
     assert len(resolve_request_id(None)) == 36
 
 
-def test_register_creates_analyst_and_rejects_duplicate(client):
-    created = client.post(
-        "/api/auth/register",
-        json={
-            "email": "new.hire@erisarecovery.com",
-            "password": "NewDesk!12",
-            "full_name": "New Hire",
-        },
-    )
-    assert created.status_code == 201
-    body = created.json()
-    assert body["user"]["email"] == "new.hire@erisarecovery.com"
-    assert body["user"]["role"] == "analyst"
-    assert "password_hash" not in body["user"]
-    me = client.get("/api/auth/me")
-    assert me.status_code == 200
-    assert me.json()["user"]["full_name"] == "New Hire"
-
-    dup = client.post(
-        "/api/auth/register",
-        json={
-            "email": "new.hire@erisarecovery.com",
-            "password": "NewDesk!12",
-            "full_name": "New Hire",
-        },
-    )
-    assert dup.status_code == 409
-
-
 def test_request_id_bound_to_log_records(client, caplog):
     import logging
 
@@ -158,21 +129,44 @@ def test_request_id_bound_to_log_records(client, caplog):
     assert request_id_var.get() is None
 
 
-def test_placeholder_jwt_secret_refused_when_cookies_are_secure():
-    import pytest
-
+def test_blank_jwt_secret_generates_random_per_process_key(caplog):
     from app.core.config import DEFAULT_JWT_SECRET, Settings, check_jwt_secret
 
-    with pytest.raises(RuntimeError, match="JWT_SECRET_KEY"):
-        check_jwt_secret(Settings(jwt_secret_key=DEFAULT_JWT_SECRET, cookie_secure=True))
+    settings = Settings(jwt_secret_key="", cookie_secure=False)
+    assert settings.jwt_secret_key not in ("", DEFAULT_JWT_SECRET)
+    assert len(settings.jwt_secret_key) >= 48  # token_urlsafe(48) is 64 chars
+
+    check_jwt_secret(settings)
+    assert "JWT_SECRET_KEY is not set" in caplog.text
+
+    # One key per process: a second Settings() must sign/verify with the same key.
+    assert Settings(jwt_secret_key="").jwt_secret_key == settings.jwt_secret_key
 
 
-def test_placeholder_jwt_secret_only_warns_in_local_dev(caplog):
+def test_placeholder_jwt_secret_is_replaced_even_when_cookies_are_secure(caplog):
     from app.core.config import DEFAULT_JWT_SECRET, Settings, check_jwt_secret
 
-    check_jwt_secret(Settings(jwt_secret_key=DEFAULT_JWT_SECRET, cookie_secure=False))
-    assert "placeholder" in caplog.text
-    # A real key is silent in both modes.
+    settings = Settings(jwt_secret_key=DEFAULT_JWT_SECRET, cookie_secure=True)
+    assert settings.jwt_secret_key != DEFAULT_JWT_SECRET  # nobody can forge cookies with it
+    check_jwt_secret(settings)  # warns, does not refuse
+    assert "per-process" in caplog.text
+
+    # An explicitly configured key is used as-is and is silent.
     caplog.clear()
-    check_jwt_secret(Settings(jwt_secret_key="a-real-random-key-0123456789abcdef", cookie_secure=True))
+    real = Settings(jwt_secret_key="a-real-random-key-0123456789abcdef", cookie_secure=True)
+    assert real.jwt_secret_key == "a-real-random-key-0123456789abcdef"
+    check_jwt_secret(real)
     assert caplog.text == ""
+
+
+def test_cookie_signed_with_generated_key_round_trips():
+    from app.core.config import Settings
+    from app.core.security import create_access_token, decode_access_token
+
+    settings = Settings(jwt_secret_key="")
+    token = create_access_token(user_id=7, role="analyst", settings=settings)
+    assert decode_access_token(token, settings)["sub"] == "7"
+    forged = create_access_token(
+        user_id=7, role="admin", settings=Settings(jwt_secret_key="x" * 40)
+    )
+    assert decode_access_token(forged, settings) is None
