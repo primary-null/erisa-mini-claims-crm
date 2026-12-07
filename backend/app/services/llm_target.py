@@ -2,7 +2,8 @@
 
 Precedence: an admin-pinned ``llm_desk_choice`` row (``admin_set``) wins over
 env. Until someone calls ``POST /api/local/models/select``, ``LLM_MODEL`` is
-the desk model and ``ensure_llm_desk_choice`` refreshes the row on startup.
+the desk model. The row is written by ``seed-demo-users`` / ``import-dir`` and
+kept in step with env on resolve; startup itself never touches the database.
 If the table is missing (migration not applied) we fall back to env.
 
 Per-user horsepower (``llm_user_alloc``) layers on top: a user with no row, or

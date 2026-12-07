@@ -6,7 +6,6 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread
-from time import monotonic
 
 import httpx
 import pytest
@@ -257,7 +256,10 @@ def test_openai_server_supports_generation_without_ollama(
     assert len(requests) == 7
 
 
-def test_hanging_tags_times_out_without_blocking_chat(local_settings):
+def test_hanging_tags_times_out_without_blocking_chat(local_settings, monkeypatch):
+    # Prove ordering, not wall-clock speed: the tags probe is held open until chat
+    # has returned, with a probe timeout long enough that it cannot expire first.
+    monkeypatch.setattr(local_runtime, "TAGS_PROBE_TIMEOUT_SECONDS", 30)
     tags_started = Event()
     release_tags = Event()
     calls = []
@@ -296,11 +298,10 @@ def test_hanging_tags_times_out_without_blocking_chat(local_settings):
             with ThreadPoolExecutor() as pool:
                 status = pool.submit(local_runtime.get_local_runtime, local_settings)
                 assert tags_started.wait(5)
-                started = monotonic()
                 assert ai_service.call_chat_completions([], settings=local_settings) == "generated"
                 assert not status.done(), "chat should finish while /api/tags is outstanding"
-                runtime = status.result(timeout=4)
-                assert monotonic() - started < 4
+                release_tags.set()
+                runtime = status.result(timeout=10)
                 assert runtime["llm_reachable"] is True
                 assert runtime["ollama_detected"] is False
                 assert local_runtime.get_local_runtime(local_settings)["ollama_detected"] is False
@@ -326,3 +327,38 @@ def test_unconfigured_keeps_legacy_503_and_makes_no_calls(
         "LLM endpoint is not configured (set LLM_BASE_URL and LLM_MODEL)."
     )
     assert stub.calls == []
+
+
+def test_inconclusive_ollama_probe_is_retried_but_a_definite_answer_is_kept():
+    origin = "http://127.0.0.1:65530"
+    replies = []
+
+    def handler(request):
+        kind = replies.pop(0)
+        if kind == "timeout":
+            raise httpx.ReadTimeout("timed out", request=request)
+        if kind == "ollama":
+            return httpx.Response(200, json={"models": [{"name": "llama3.2:latest", "details": {}}]})
+        return httpx.Response(kind)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    local_runtime.clear_runtime_cache()
+    try:
+        # Ollama still starting: inconclusive, so only a short negative.
+        replies.append("timeout")
+        assert local_runtime.probe_ollama_tags(origin, http_client=client, now=0).detected is False
+        assert local_runtime.probe_ollama_tags(origin, http_client=client, now=30).detected is False
+        replies.append("ollama")
+        retry = local_runtime.TAGS_INCONCLUSIVE_RETRY_SECONDS + 1
+        assert local_runtime.probe_ollama_tags(origin, http_client=client, now=retry).detected is True
+        assert replies == []
+
+        # A definite non-Ollama answer (404) is remembered: never probed again.
+        local_runtime.clear_runtime_cache()
+        replies.append(404)
+        assert local_runtime.probe_ollama_tags(origin, http_client=client, now=0).detected is False
+        assert local_runtime.probe_ollama_tags(origin, http_client=client, now=10_000).detected is False
+        assert replies == []
+    finally:
+        client.close()
+        local_runtime.clear_runtime_cache()

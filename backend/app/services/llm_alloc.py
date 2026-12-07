@@ -12,9 +12,8 @@ which catalog models a user's slots may use:
   configured. Secondary ZDR with a local primary is the intended dual-agent
   path: real concurrency, because ZDR is HTTPS and does not touch the GPU.
 
-Two *local* slots never run as concurrent GPU loads on the 8 GB card: both go
-through ``run_with_local_warmup``, which serializes model loads on the existing
-warmup single-flight lock.
+Two *local* slots call the configured server directly; the model server decides
+how to schedule or queue concurrent model loads.
 
 Validation uses the persisted catalog only (no network in an admin PATCH); the
 admin UI refreshes it via ``GET /api/local/models``.

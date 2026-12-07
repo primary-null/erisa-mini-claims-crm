@@ -67,7 +67,9 @@ export function LocalModelPicker() {
 
   function renderModel(model: LocalModel) {
     const modelProvider = model.source;
-    const Icon = MODEL_ICONS[model.icon_hint];
+    // Local models without hardware metadata (non-Ollama servers) show no icon.
+    const Icon =
+      model.source === "local" && model.tier === null ? null : MODEL_ICONS[model.icon_hint];
     return (
       <label key={model.name} className="flex items-start gap-2 py-1 text-sm text-ink">
         <input
@@ -77,7 +79,11 @@ export function LocalModelPicker() {
           checked={provider === modelProvider && current === model.name}
           onChange={() => select.mutate({ provider: modelProvider, model: model.name })}
         />
-        <Icon aria-hidden="true" strokeWidth={1.75} className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
+        {Icon ? (
+          <Icon aria-hidden="true" strokeWidth={1.75} className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
+        ) : (
+          <span aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+        )}
         <span className="min-w-0 break-words">
           {model.name}
           {model.parameter_size && <span className="ml-2 text-xs text-muted">{model.parameter_size}</span>}

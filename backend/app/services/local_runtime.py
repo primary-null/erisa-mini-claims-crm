@@ -90,6 +90,10 @@ _cache_lock = threading.Lock()
 _tags_lock = threading.Lock()
 # A missing key is unprobed. None is a cached negative detection.
 _tags_cache: dict[str, _OllamaTagsEntry | None] = {}
+# Origins whose last /api/tags probe was inconclusive (timeout, refused, 5xx):
+# treated as "not Ollama" until this monotonic time, then probed again.
+_tags_retry_at: dict[str, float] = {}
+TAGS_INCONCLUSIVE_RETRY_SECONDS = 60.0
 _remote_probe_cache: dict[str, tuple[float, bool]] = {}
 _openai_models_cache: dict[str, _ModelListEntry] = {}
 _warm_models: set[tuple[str, str]] = set()
@@ -113,6 +117,7 @@ def clear_runtime_cache() -> None:
     """Reset in-process model lists, Ollama detection, and warmup state."""
     with _tags_lock:
         _tags_cache.clear()
+        _tags_retry_at.clear()
     with _cache_lock:
         _remote_probe_cache.clear()
         _openai_models_cache.clear()
@@ -163,7 +168,12 @@ def _extract_models(payload: Any) -> tuple[dict[str, Any], ...] | None:
 
 def _fetch_ollama_tags(
     origin: str, http_client: httpx.Client | None
-) -> tuple[dict[str, Any], ...] | None:
+) -> tuple[tuple[dict[str, Any], ...] | None, bool]:
+    """Return (models, conclusive). Conclusive means the server gave a definite answer.
+
+    A timeout, connection error, or 5xx is inconclusive: the server may be Ollama
+    that is still starting or busy, so the negative result is only kept briefly.
+    """
     url = f"{origin}/api/tags"
     try:
         if http_client is not None:
@@ -171,9 +181,16 @@ def _fetch_ollama_tags(
         else:
             with httpx.Client(timeout=TAGS_PROBE_TIMEOUT_SECONDS) as client:
                 response = client.get(url)
-        return _extract_models(response.json()) if response.is_success else None
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
-        return None
+    except (httpx.HTTPError, httpx.InvalidURL):
+        return None, False
+    if response.status_code >= 500:
+        return None, False
+    if not response.is_success:
+        return None, True
+    try:
+        return _extract_models(response.json()), True
+    except ValueError:
+        return None, True
 
 
 def probe_ollama_tags(
@@ -196,10 +213,19 @@ def probe_ollama_tags(
                 return TagsProbe(True, fresh and cached.models is not None, cached.models)
         elif origin in _tags_cache:
             return TagsProbe(False, False)
+        elif current_time < _tags_retry_at.get(origin, float("-inf")):
+            return TagsProbe(False, False)
 
-        models = _fetch_ollama_tags(origin, http_client)
+        models, conclusive = _fetch_ollama_tags(origin, http_client)
         detected = cached is not None or models is not None
-        _tags_cache[origin] = _OllamaTagsEntry(current_time, models) if detected else None
+        if detected:
+            _tags_cache[origin] = _OllamaTagsEntry(current_time, models)
+            _tags_retry_at.pop(origin, None)
+        elif conclusive:
+            _tags_cache[origin] = None
+            _tags_retry_at.pop(origin, None)
+        else:
+            _tags_retry_at[origin] = current_time + TAGS_INCONCLUSIVE_RETRY_SECONDS
         return TagsProbe(detected, False, models)
 
 
@@ -398,9 +424,10 @@ def sync_local_catalog(
                 name, parameter_size=parameter_size, size_bytes=size_bytes
             )
         else:
-            # Keep the stored fallback tier for existing grant rules. A local
-            # server icon marks rows whose hardware and tier are unknown.
-            tier, fits, icon = TIER_WORK, False, ICON_CLOUD
+            # No Ollama metadata: classify the tier from the model name so grant
+            # rules match how the env model is classified. Hardware is unknown,
+            # so the row is marked with the unknown-hardware icon hint.
+            tier, fits, icon = classify_model(name)[0], False, ICON_CLOUD
         _upsert_catalog_row(
             db,
             {
