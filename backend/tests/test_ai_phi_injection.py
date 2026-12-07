@@ -89,6 +89,9 @@ def test_claim_prompt_blocks_phi_and_isolates_injection(db):
     assert verified_json["verified_status"] == "In Review"
     assert verified_json["verified_paid_amount_usd"] == "$0.00"
     assert "normalized_claim_number" not in verified_json
+    assert "status_history" in verified_json
+    assert "activity_timeline" in verified_json
+    assert all("note" not in event for event in verified_json["activity_timeline"])
     assert "read-only" in system_msg.lower()
 
 
