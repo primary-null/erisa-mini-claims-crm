@@ -211,6 +211,8 @@ export interface DashboardRecoveryResponse {
   available_months: string[];
   kpis: {
     total_recovered_cents: number;
+    this_month_recovered_cents: number;
+    total_matched_payment_count: number;
     total_expected_cents: number;
     total_billed_cents: number;
     open_balance_cents: number;
@@ -224,6 +226,7 @@ export interface DashboardRecoveryResponse {
   over_time: RecoveryTimePoint[];
   by_hospital: HospitalRecoveryPoint[];
   by_payer: PayerRecoveryPoint[];
+  unmatched_payments: UnmatchedPayment[];
 }
 
 export interface AiNarrativeResponse {

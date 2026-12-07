@@ -146,9 +146,73 @@ export function WorkQueuePage() {
     placeholderData: (previousData) => previousData,
   });
 
+  // Queue-wide counts and filter facets so summary strip and dropdowns stay accurate across tabs/filters
+  const overviewQuery = useQuery({
+    queryKey: ['claims-overview'],
+    queryFn: async () => {
+      const [todayRes, exceptionsRes, expiredRes, closedRes] =
+        await Promise.all([
+          api.listClaims({ view: 'today', page: 1, page_size: 200 }),
+          api.listClaims({ view: 'exceptions', page: 1, page_size: 200 }),
+          api.listClaims({ view: 'expired', page: 1, page_size: 1 }),
+          api.listClaims({ view: 'closed', page: 1, page_size: 1 }),
+        ]);
+
+      const accountMap = new Map<string, { id: string; name: string }>();
+      const payerMap = new Map<string, { id: string; name: string }>();
+      for (const list of [todayRes, exceptionsRes]) {
+        for (const a of list.accounts) accountMap.set(a.id, a);
+        for (const p of list.payers) payerMap.set(p.id, p);
+      }
+
+      const critical14d = todayRes.items.filter(
+        (c) =>
+          c.days_until_deadline !== null &&
+          c.days_until_deadline >= 0 &&
+          c.days_until_deadline <= 14
+      ).length;
+      const needsDateCheck = exceptionsRes.items.filter(
+        (c) => c.needs_date_check
+      ).length;
+      const openBalanceCents = todayRes.items.reduce(
+        (sum, c) => sum + c.remaining_owed_cents,
+        0
+      );
+
+      return {
+        summary: {
+          critical_14d_count: critical14d,
+          needs_date_check_count: needsDateCheck,
+          open_balance_cents: openBalanceCents,
+          data_alerts_count: exceptionsRes.total,
+          view_counts: {
+            today: todayRes.total,
+            exceptions: exceptionsRes.total,
+            expired: expiredRes.total,
+            closed: closedRes.total,
+          },
+        },
+        accounts: Array.from(accountMap.values()).sort((a, b) =>
+          a.name.localeCompare(b.name)
+        ),
+        payers: Array.from(payerMap.values()).sort((a, b) =>
+          a.name.localeCompare(b.name)
+        ),
+      };
+    },
+  });
+
   const data = claimsQuery.data;
   const items = data?.items ?? [];
-  const summary = data?.summary;
+  const summary = overviewQuery.data?.summary ?? data?.summary;
+  const accountOptions =
+    overviewQuery.data?.accounts.length
+      ? overviewQuery.data.accounts
+      : (data?.accounts ?? []);
+  const payerOptions =
+    overviewQuery.data?.payers.length
+      ? overviewQuery.data.payers
+      : (data?.payers ?? []);
   const total = data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const activeTabMeta = TABS.find((t) => t.id === view) ?? TABS[0];
@@ -168,12 +232,15 @@ export function WorkQueuePage() {
 
         <button
           type="button"
-          onClick={() => void claimsQuery.refetch()}
-          disabled={claimsQuery.isFetching}
+          onClick={() => {
+            void claimsQuery.refetch();
+            void overviewQuery.refetch();
+          }}
+          disabled={claimsQuery.isFetching || overviewQuery.isFetching}
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 disabled:opacity-60"
         >
           <RefreshCw
-            className={`h-4 w-4 ${claimsQuery.isFetching ? 'animate-spin' : ''}`}
+            className={`h-4 w-4 ${claimsQuery.isFetching || overviewQuery.isFetching ? 'animate-spin' : ''}`}
           />
           <span>Refresh</span>
         </button>
@@ -343,7 +410,7 @@ export function WorkQueuePage() {
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 focus:outline-none"
               >
                 <option value="">All Hospitals</option>
-                {(data?.accounts ?? []).map((acct) => (
+                {accountOptions.map((acct) => (
                   <option key={acct.id} value={acct.id}>
                     {acct.name} ({acct.id})
                   </option>
@@ -361,7 +428,7 @@ export function WorkQueuePage() {
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 focus:outline-none"
               >
                 <option value="">All Payers</option>
-                {(data?.payers ?? []).map((payer) => (
+                {payerOptions.map((payer) => (
                   <option key={payer.id} value={payer.id}>
                     {payer.name}
                   </option>

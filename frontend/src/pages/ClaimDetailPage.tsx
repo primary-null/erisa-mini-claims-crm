@@ -100,6 +100,7 @@ export function ClaimDetailPage() {
       setStatusMessage(`Status updated to ${updated.status}.`);
       void queryClient.invalidateQueries({ queryKey: ['claim', claimId] });
       void queryClient.invalidateQueries({ queryKey: ['claims'] });
+      void queryClient.invalidateQueries({ queryKey: ['claims-overview'] });
       void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     },
     onError: (err) => {

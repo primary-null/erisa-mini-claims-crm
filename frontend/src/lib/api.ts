@@ -228,6 +228,12 @@ function normalizeClaimSummary(raw: unknown): ClaimSummaryItem {
       ? asBoolean(rec.is_expired)
       : daysUntil !== null && daysUntil < 0;
 
+  const rawPayerName =
+    asNullableString(rec.payer_name) ?? asNullableString(payer.name) ?? null;
+  const isUnknownPayer =
+    asBoolean(payer.is_unknown, false) ||
+    (rawPayerName !== null && rawPayerName.toLowerCase() === 'unknown payer');
+
   return {
     id: asString(rec.id),
     account_id: asString(rec.account_id ?? account.account_id ?? account.id),
@@ -238,14 +244,11 @@ function normalizeClaimSummary(raw: unknown): ClaimSummaryItem {
       asString(rec.account_id, 'Unknown Hospital'),
     claim_number: asString(rec.claim_number ?? rec.raw_claim_number),
     normalized_claim_number: asString(
-      rec.normalized_claim_number ?? rec.claim_number
+      rec.normalized_claim_number ?? rec.claim_number ?? rec.raw_claim_number
     ),
     patient_ref: asNullableString(rec.patient_ref),
     payer_id: asNullableString(rec.payer_id ?? payer.id),
-    payer_name:
-      asNullableString(rec.payer_name) ??
-      asNullableString(payer.name) ??
-      null,
+    payer_name: isUnknownPayer ? null : rawPayerName,
     date_of_service: asNullableString(rec.date_of_service),
     denial_date: asNullableString(rec.denial_date),
     denial_received_date: denialReceivedDate,
@@ -271,20 +274,31 @@ function normalizeClaimSummary(raw: unknown): ClaimSummaryItem {
 function normalizePayment(raw: unknown): PaymentRecord {
   const rec = asRecord(raw);
   return {
-    id: asString(rec.id ?? rec.reference),
+    id: asString(rec.id ?? rec.reference_normalized ?? rec.reference),
     account_id: asString(rec.account_id),
-    claim_number: asString(rec.claim_number ?? rec.normalized_claim_number),
+    claim_number: asString(
+      rec.claim_number ?? rec.normalized_claim_number ?? rec.raw_claim_number
+    ),
     payment_date: asNullableString(rec.payment_date),
     amount_cents: asNumber(rec.amount_cents, 0),
-    reference: asString(rec.reference ?? rec.reference_normalized, '—'),
+    reference: asString(
+      rec.reference ?? rec.reference_raw ?? rec.reference_normalized,
+      '—'
+    ),
     reference_normalized: asNullableString(rec.reference_normalized) ?? undefined,
-    matched: rec.matched !== undefined ? asBoolean(rec.matched, true) : true,
+    matched:
+      rec.is_unmatched !== undefined
+        ? !asBoolean(rec.is_unmatched, false)
+        : rec.matched !== undefined
+          ? asBoolean(rec.matched, true)
+          : true,
     created_at: asNullableString(rec.created_at),
   };
 }
 
 function normalizeRevision(raw: unknown, activityId: string): ActivityRevision {
   const rec = asRecord(raw);
+  const editedByUserId = asNullableString(rec.edited_by_user_id);
   return {
     id: asString(rec.id, `${activityId}-${Math.random().toString(36).slice(2, 7)}`),
     activity_id: asString(rec.activity_id, activityId),
@@ -298,8 +312,9 @@ function normalizeRevision(raw: unknown, activityId: string): ActivityRevision {
       asNullableString(rec.edited_by_name) ??
       asNullableString(rec.edited_by) ??
       asNullableString(rec.editor_name) ??
+      asNullableString(asRecord(rec.editor).full_name) ??
       asNullableString(asRecord(rec.editor).name) ??
-      'Analyst',
+      (editedByUserId ? `User #${editedByUserId}` : 'Analyst'),
     edited_at: asString(rec.edited_at ?? rec.created_at),
   };
 }
@@ -333,16 +348,24 @@ function normalizeActivity(raw: unknown): ActivityItem {
 
 function normalizeStatusHistory(raw: unknown): StatusHistoryItem {
   const rec = asRecord(raw);
+  const changedByUserId = asNullableString(rec.changed_by_user_id);
   return {
     id: asString(rec.id, Math.random().toString(36).slice(2, 8)),
-    from_status: asNullableString(rec.from_status ?? rec.old_status),
-    to_status: asString(rec.to_status ?? rec.new_status ?? rec.status),
+    from_status: asNullableString(
+      rec.previous_status ?? rec.from_status ?? rec.old_status
+    ),
+    to_status: asString(rec.new_status ?? rec.to_status ?? rec.status),
     reason: asNullableString(rec.reason),
     changed_by:
       asNullableString(rec.changed_by_name) ??
       asNullableString(rec.changed_by) ??
+      asNullableString(asRecord(rec.user).full_name) ??
       asNullableString(asRecord(rec.user).name) ??
-      'Analyst',
+      (changedByUserId
+        ? `User #${changedByUserId}`
+        : asNullableString(rec.source) === 'import'
+          ? 'CSV Import'
+          : 'Analyst'),
     changed_at: asString(rec.changed_at ?? rec.created_at),
   };
 }
@@ -622,9 +645,14 @@ export const api = {
     const qs = month ? `?month=${encodeURIComponent(month)}` : '';
     const raw = asRecord(await request<unknown>(`/api/dashboard/recovery${qs}`));
     const kpisRec = asRecord(raw.kpis ?? raw.summary ?? raw.totals ?? raw);
+    const quarantineRec = asRecord(raw.unmatched_quarantine);
 
     const overTimeRaw = asArray(
-      raw.over_time ?? raw.monthly_recovery ?? raw.by_month ?? raw.series
+      raw.recovery_over_time ??
+        raw.over_time ??
+        raw.monthly_recovery ??
+        raw.by_month ??
+        raw.series
     );
     const overTime: RecoveryTimePoint[] = overTimeRaw.map((entry) => {
       const r = asRecord(entry);
@@ -633,19 +661,25 @@ export const api = {
         month: m,
         label: asNullableString(r.label) ?? formatMonthLabel(m),
         recovered_cents: asNumber(
-          r.recovered_cents ?? r.paid_amount_cents ?? r.amount_cents,
+          r.amount_cents ?? r.recovered_cents ?? r.paid_amount_cents,
           0
         ),
-        expected_cents: asNullableNumber(r.expected_cents ?? r.expected_amount_cents) ?? undefined,
-        claim_count: asNullableNumber(r.claim_count ?? r.payments_count) ?? undefined,
+        expected_cents:
+          asNullableNumber(r.expected_cents ?? r.expected_amount_cents) ??
+          undefined,
+        claim_count:
+          asNullableNumber(r.payment_count ?? r.claim_count ?? r.payments_count) ??
+          undefined,
       };
     });
 
-    const byHospitalRaw = asArray(raw.by_hospital ?? raw.by_account ?? raw.hospitals);
+    const byHospitalRaw = asArray(
+      raw.by_hospital ?? raw.by_account ?? raw.hospitals
+    );
     const byHospital: HospitalRecoveryPoint[] = byHospitalRaw.map((entry) => {
       const r = asRecord(entry);
       const recovered = asNumber(
-        r.recovered_cents ?? r.paid_amount_cents ?? r.amount_cents,
+        r.amount_cents ?? r.recovered_cents ?? r.paid_amount_cents,
         0
       );
       const expected = asNumber(r.expected_cents ?? r.expected_amount_cents, 0);
@@ -656,9 +690,9 @@ export const api = {
         expected_cents: expected,
         remaining_owed_cents: asNumber(
           r.remaining_owed_cents ?? r.open_balance_cents,
-          Math.max(0, expected - recovered)
+          expected > 0 ? Math.max(0, expected - recovered) : 0
         ),
-        claim_count: asNumber(r.claim_count ?? r.claims, 0),
+        claim_count: asNumber(r.payment_count ?? r.claim_count ?? r.claims, 0),
       };
     });
 
@@ -666,49 +700,99 @@ export const api = {
     const byPayer: PayerRecoveryPoint[] = byPayerRaw.map((entry) => {
       const r = asRecord(entry);
       const recovered = asNumber(
-        r.recovered_cents ?? r.paid_amount_cents ?? r.amount_cents,
+        r.amount_cents ?? r.recovered_cents ?? r.paid_amount_cents,
         0
       );
       const expected = asNumber(r.expected_cents ?? r.expected_amount_cents, 0);
       return {
         payer_id: asString(r.payer_id ?? r.id ?? r.payer_name),
-        payer_name: asString(r.payer_name ?? r.name, 'Unspecified Payer'),
+        payer_name: asString(r.payer_name ?? r.name, 'Unknown Payer'),
         recovered_cents: recovered,
         expected_cents: expected,
         remaining_owed_cents: asNumber(
           r.remaining_owed_cents ?? r.open_balance_cents,
-          Math.max(0, expected - recovered)
+          expected > 0 ? Math.max(0, expected - recovered) : 0
         ),
-        claim_count: asNumber(r.claim_count ?? r.claims, 0),
+        claim_count: asNumber(r.payment_count ?? r.claim_count ?? r.claims, 0),
+      };
+    });
+
+    const unmatchedItems: UnmatchedPayment[] = asArray(
+      quarantineRec.items ?? raw.unmatched_payments
+    ).map((entry, idx) => {
+      const r = asRecord(entry);
+      return {
+        id: asString(r.id ?? r.reference_normalized, `unmatched-${idx}`),
+        account_id: asString(r.account_id, '—'),
+        claim_number: asString(
+          r.normalized_claim_number ?? r.raw_claim_number ?? r.claim_number,
+          '—'
+        ),
+        payment_date: asNullableString(r.payment_date),
+        amount_cents: asNumber(r.amount_cents, 0),
+        reference: asString(
+          r.reference_normalized ?? r.reference_raw ?? r.reference,
+          '—'
+        ),
+        reason: asString(
+          r.reason ?? r.error,
+          'No matching claim found for hospital + normalized claim number'
+        ),
       };
     });
 
     const totalRecovered = asNumber(
-      kpisRec.total_recovered_cents ?? kpisRec.recovered_cents ?? kpisRec.paid_amount_cents,
+      kpisRec.total_matched_recovered_cents ??
+        kpisRec.total_recovered_cents ??
+        kpisRec.recovered_cents ??
+        kpisRec.paid_amount_cents,
       overTime.reduce((sum, item) => sum + item.recovered_cents, 0)
     );
+    const thisMonthRecovered = asNumber(
+      kpisRec.this_month_recovered_cents,
+      0
+    );
     const totalExpected = asNumber(
-      kpisRec.total_expected_cents ?? kpisRec.expected_cents ?? kpisRec.expected_amount_cents,
+      kpisRec.total_expected_cents ??
+        kpisRec.expected_cents ??
+        kpisRec.expected_amount_cents,
       byHospital.reduce((sum, item) => sum + item.expected_cents, 0)
     );
     const openBalance = asNumber(
-      kpisRec.open_balance_cents ?? kpisRec.remaining_owed_cents,
+      kpisRec.open_remaining_owed_cents ??
+        kpisRec.open_balance_cents ??
+        kpisRec.remaining_owed_cents,
       Math.max(0, totalExpected - totalRecovered)
     );
+    const denominator =
+      totalExpected > 0 ? totalExpected : totalRecovered + openBalance;
     const computedRate =
-      totalExpected > 0 ? Math.round((totalRecovered / totalExpected) * 1000) / 10 : 0;
+      denominator > 0
+        ? Math.round((totalRecovered / denominator) * 1000) / 10
+        : 0;
 
-    const availableMonths = asArray(raw.available_months ?? raw.months)
-      .map((m) => asString(m))
-      .filter(Boolean);
-    const fallbackMonths = overTime.map((p) => p.month).filter(Boolean);
+    const resolvedMonth = asNullableString(raw.month ?? month ?? null);
+    const availableMonthsSet = new Set<string>(
+      asArray(raw.available_months ?? raw.months)
+        .map((m) => asString(m))
+        .filter(Boolean)
+    );
+    for (const pt of overTime) {
+      if (pt.month) availableMonthsSet.add(pt.month);
+    }
+    if (resolvedMonth) availableMonthsSet.add(resolvedMonth);
+    const availableMonths = Array.from(availableMonthsSet).sort().reverse();
 
     return {
-      month: asNullableString(raw.month ?? month ?? null),
-      available_months:
-        availableMonths.length > 0 ? availableMonths : fallbackMonths,
+      month: resolvedMonth,
+      available_months: availableMonths,
       kpis: {
         total_recovered_cents: totalRecovered,
+        this_month_recovered_cents: thisMonthRecovered,
+        total_matched_payment_count: asNumber(
+          kpisRec.total_matched_payment_count,
+          overTime.reduce((sum, pt) => sum + (pt.claim_count ?? 0), 0)
+        ),
         total_expected_cents: totalExpected,
         total_billed_cents: asNumber(
           kpisRec.total_billed_cents ?? kpisRec.billed_amount_cents,
@@ -716,18 +800,31 @@ export const api = {
         ),
         open_balance_cents: openBalance,
         recovery_rate_pct: asNumber(kpisRec.recovery_rate_pct, computedRate),
-        open_claims_count: asNumber(kpisRec.open_claims_count ?? kpisRec.open_claims, 0),
-        paid_claims_count: asNumber(kpisRec.paid_claims_count ?? kpisRec.paid_claims, 0),
+        open_claims_count: asNumber(
+          kpisRec.open_claims_count ?? kpisRec.open_claims,
+          0
+        ),
+        paid_claims_count: asNumber(
+          kpisRec.paid_claims_count ?? kpisRec.paid_claims,
+          0
+        ),
         critical_claims_count: asNumber(
           kpisRec.critical_claims_count ?? kpisRec.critical_14d_count,
           0
         ),
-        unmatched_payments_count: asNumber(kpisRec.unmatched_payments_count, 0),
-        unmatched_payments_cents: asNumber(kpisRec.unmatched_payments_cents, 0),
+        unmatched_payments_count: asNumber(
+          quarantineRec.count ?? kpisRec.unmatched_payments_count,
+          unmatchedItems.length
+        ),
+        unmatched_payments_cents: asNumber(
+          quarantineRec.total_amount_cents ?? kpisRec.unmatched_payments_cents,
+          unmatchedItems.reduce((sum, p) => sum + p.amount_cents, 0)
+        ),
       },
       over_time: overTime,
       by_hospital: byHospital,
       by_payer: byPayer,
+      unmatched_payments: unmatchedItems,
     };
   },
 
@@ -784,6 +881,61 @@ function normalizeImportResult(
   fallbackFiles: string[]
 ): ImportResultResponse {
   const countsRec = asRecord(raw.counts ?? raw.results ?? raw.summary ?? raw);
+  const hasFlatSummary =
+    'accounts_inserted' in countsRec ||
+    'claims_inserted' in countsRec ||
+    'payments_matched' in countsRec;
+
+  const accountsCounts: ImportEntityCounts = hasFlatSummary
+    ? {
+        inserted: asNumber(countsRec.accounts_inserted, 0),
+        updated: asNumber(countsRec.accounts_updated, 0),
+        skipped: 0,
+        processed:
+          asNumber(countsRec.accounts_inserted, 0) +
+          asNumber(countsRec.accounts_updated, 0),
+      }
+    : normalizeEntityCounts(countsRec.accounts);
+
+  const claimsCounts: ImportEntityCounts = hasFlatSummary
+    ? {
+        inserted: asNumber(countsRec.claims_inserted, 0),
+        updated: asNumber(countsRec.claims_updated, 0),
+        skipped:
+          asNumber(countsRec.claims_skipped_stale, 0) +
+          asNumber(countsRec.claims_skipped_error, 0),
+        processed:
+          asNumber(countsRec.claims_inserted, 0) +
+          asNumber(countsRec.claims_updated, 0) +
+          asNumber(countsRec.claims_skipped_stale, 0) +
+          asNumber(countsRec.claims_skipped_error, 0),
+      }
+    : normalizeEntityCounts(countsRec.claims);
+
+  const paymentsCounts: ImportEntityCounts = hasFlatSummary
+    ? {
+        inserted: asNumber(countsRec.payments_matched, 0),
+        updated: asNumber(countsRec.payments_reconciled, 0),
+        skipped: asNumber(countsRec.payments_skipped_duplicate, 0),
+        quarantined: asNumber(countsRec.payments_unmatched, 0),
+        processed:
+          asNumber(countsRec.payments_matched, 0) +
+          asNumber(countsRec.payments_unmatched, 0) +
+          asNumber(countsRec.payments_skipped_duplicate, 0),
+      }
+    : normalizeEntityCounts(countsRec.payments);
+
+  const activitiesCounts: ImportEntityCounts = hasFlatSummary
+    ? {
+        inserted: asNumber(countsRec.activities_inserted, 0),
+        updated: 0,
+        skipped: asNumber(countsRec.activities_skipped_duplicate, 0),
+        processed:
+          asNumber(countsRec.activities_inserted, 0) +
+          asNumber(countsRec.activities_skipped_duplicate, 0),
+      }
+    : normalizeEntityCounts(countsRec.activities);
+
   const rawUnmatched = asArray(
     raw.unmatched_payments ??
       raw.quarantined_payments ??
@@ -793,12 +945,18 @@ function normalizeImportResult(
   const unmatchedPayments: UnmatchedPayment[] = rawUnmatched.map((item, idx) => {
     const r = asRecord(item);
     return {
-      id: asString(r.id ?? r.reference, `unmatched-${idx}`),
+      id: asString(r.id ?? r.reference_normalized ?? r.reference, `unmatched-${idx}`),
       account_id: asString(r.account_id, '—'),
-      claim_number: asString(r.claim_number ?? r.normalized_claim_number, '—'),
+      claim_number: asString(
+        r.normalized_claim_number ?? r.raw_claim_number ?? r.claim_number,
+        '—'
+      ),
       payment_date: asNullableString(r.payment_date),
       amount_cents: asNumber(r.amount_cents, 0),
-      reference: asString(r.reference ?? r.reference_normalized, '—'),
+      reference: asString(
+        r.reference_normalized ?? r.reference_raw ?? r.reference,
+        '—'
+      ),
       reason: asString(
         r.reason ?? r.error ?? r.quarantine_reason,
         'No matching claim found for hospital + claim number'
@@ -810,30 +968,44 @@ function normalizeImportResult(
     .map((f) => asString(f))
     .filter(Boolean);
 
+  const rawIssues = asArray(raw.issues ?? raw.warnings ?? raw.errors);
+  const warnings = rawIssues
+    .map((w) => {
+      if (typeof w === 'string') return w;
+      const r = asRecord(w);
+      const file = asNullableString(r.file_name);
+      const row = asNullableNumber(r.row_number);
+      const msg = asString(r.message ?? r.code);
+      if (!msg) return '';
+      const prefix = file ? `${file}${row ? ` (row ${row})` : ''}: ` : '';
+      return `${prefix}${msg}`;
+    })
+    .filter(Boolean);
+
   return {
     files_processed: filesProcessed.length > 0 ? filesProcessed : fallbackFiles,
     counts: {
-      accounts: normalizeEntityCounts(countsRec.accounts),
-      claims: normalizeEntityCounts(countsRec.claims),
-      payments: normalizeEntityCounts(countsRec.payments),
-      activities: normalizeEntityCounts(countsRec.activities),
+      accounts: accountsCounts,
+      claims: claimsCounts,
+      payments: paymentsCounts,
+      activities: activitiesCounts,
       auto_linked_payments: asNumber(
-        countsRec.auto_linked_payments ??
+        countsRec.payments_reconciled ??
+          countsRec.auto_linked_payments ??
           raw.auto_linked_payments ??
           countsRec.linked_payments,
         0
       ),
       unmatched_payments: asNumber(
-        countsRec.unmatched_payments ??
+        countsRec.payments_unmatched ??
+          countsRec.unmatched_payments ??
           raw.unmatched_payments_count ??
           unmatchedPayments.length,
         unmatchedPayments.length
       ),
     },
     unmatched_payments: unmatchedPayments,
-    warnings: asArray(raw.warnings ?? raw.errors)
-      .map((w) => (typeof w === 'string' ? w : asString(asRecord(w).message)))
-      .filter(Boolean),
+    warnings,
     message: asNullableString(raw.message) ?? undefined,
   };
 }
