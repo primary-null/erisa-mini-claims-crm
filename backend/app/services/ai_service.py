@@ -389,14 +389,19 @@ def call_chat_completions(
     return content.strip()
 
 
-def _parse_json_or_fallback(raw_text: str | None) -> dict:
-    if raw_text is None:
-        return {}
+def _strip_code_fence(raw_text: str) -> str:
     cleaned = raw_text.strip()
     if cleaned.startswith("```"):
         lines = cleaned.splitlines()
         if len(lines) >= 3:
             cleaned = "\n".join(lines[1:-1]).strip()
+    return cleaned
+
+
+def _parse_json_or_fallback(raw_text: str | None) -> dict:
+    if raw_text is None:
+        return {}
+    cleaned = _strip_code_fence(raw_text)
     try:
         parsed = json.loads(cleaned)
         return parsed if isinstance(parsed, dict) else {}
@@ -414,7 +419,7 @@ def _plain_text_reply(raw_text: str | None) -> str | None:
     if raw_text is None or not raw_text.strip():
         return None
     try:
-        json.loads(raw_text.strip())
+        json.loads(_strip_code_fence(raw_text))
     except (ValueError, RecursionError):
         return raw_text.strip()
     return None
@@ -433,7 +438,14 @@ def _clean_model_text(text: str, aliases: dict[str, str]) -> str:
     # name is only swapped back in when it would pass those checks itself. Otherwise the
     # reply keeps the placeholder; the page still shows the real name beside it.
     safe = {alias: name for alias, name in aliases.items() if _is_safe_display_name(name)}
-    return _DISPLAY_ALIAS.sub(lambda match: safe.get(match[0].title(), match[0]), cleaned)
+    restored = _DISPLAY_ALIAS.sub(lambda match: safe.get(match[0].title(), match[0]), cleaned)
+    # A name can pass on its own and still form sensitive text with the words around it
+    # ("$Hospital 1" next to a name like "123.45"). The final text must pass both checks
+    # again, or the reply keeps every placeholder.
+    new_amounts = set(_USD_IN_TEXT.findall(restored)) - set(_USD_IN_TEXT.findall(cleaned))
+    if new_amounts or scrub_phi(restored) != restored:
+        return cleaned
+    return restored
 
 
 def _is_safe_display_name(name: str) -> bool:

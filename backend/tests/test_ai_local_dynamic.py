@@ -525,3 +525,35 @@ def test_prose_reply_with_an_invented_amount_still_falls_back(
     claim_resp = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
     assert claim_resp.status_code == 200
     assert claim_resp.json()["summary"].startswith("Workflow status is In Review")
+
+
+def test_restored_name_cannot_form_a_dollar_amount_or_phi_with_its_context(
+    auth_client, db, local_settings, h04_claim_id, monkeypatch
+):
+    claim = db.get(Claim, h04_claim_id)
+    claim.account.hospital_name = "123.45"
+    db.commit()
+
+    def handler(request):
+        return _chat_ok({"summary": "Paid $Hospital 1 so far.", "bullets": [], "next_steps": []})
+
+    _patch_httpx(monkeypatch, handler)
+    resp = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
+    assert resp.status_code == 200
+    assert "$123.45" not in resp.json()["summary"]
+    assert "Hospital 1" in resp.json()["summary"]
+
+
+def test_fenced_empty_json_reply_gets_the_ledger_fallback(
+    auth_client, local_settings, h04_claim_id, monkeypatch
+):
+    def handler(request):
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "```json\n{}\n```"}}]}
+        )
+
+    _patch_httpx(monkeypatch, handler)
+    claim = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
+    dash = auth_client.post("/api/dashboard/ai-narrative", json={"month": "2026-11"})
+    assert claim.json()["summary"].startswith("Workflow status is In Review")
+    assert dash.json()["narrative"].startswith("Matched recoveries total")
