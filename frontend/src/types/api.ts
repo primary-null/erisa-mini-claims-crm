@@ -1,10 +1,58 @@
-export type UserRole = 'analyst' | 'admin' | string;
+export type UserRole = "analyst" | "lead" | "admin" | string;
+
+export interface DeskPlan {
+  key: "desk" | "recovery" | string;
+  label: string;
+  can_upgrade: boolean;
+}
+
+export interface DeskLayoutPayload {
+  left: "work-queue" | "dashboard" | "import";
+  right: "work-queue" | "dashboard" | "import";
+}
+
+export type Horsepower = "desk" | "work" | "bulk" | "zdr";
+
+export interface LlmSlot {
+  provider: ModelProvider;
+  model: string;
+}
+
+export interface LlmAlloc {
+  horsepower: Horsepower;
+  primary: LlmSlot | null;
+  secondary: LlmSlot | null;
+}
 
 export interface User {
   id: number | string;
   email: string;
   name: string;
   role: UserRole;
+  desk_layout?: DeskLayoutPayload | null;
+  llm_alloc?: LlmAlloc | null;
+}
+
+export function isAdmin(user: { role?: string } | null | undefined): boolean {
+  return user?.role === "admin";
+}
+
+export interface AdminUser {
+  id: number;
+  email: string;
+  name: string;
+  role: string;
+  is_active: boolean;
+  desk_layout?: DeskLayoutPayload | null;
+  llm_alloc?: LlmAlloc | null;
+}
+
+export interface AdminOverview {
+  users: AdminUser[];
+  analyst_count: number;
+  lead_count: number;
+  admin_count: number;
+  plan: DeskPlan;
 }
 
 export interface HealthResponse {
@@ -13,31 +61,27 @@ export interface HealthResponse {
   llm_configured: boolean;
 }
 
-export type ClaimView = 'today' | 'exceptions' | 'expired' | 'closed';
+export type ClaimView = "today" | "exceptions" | "expired" | "closed";
 
 export type ClaimStatus =
-  | 'New'
-  | 'In Review'
-  | 'Appealed'
-  | 'Paid'
-  | 'Denied - Final';
+  "New" | "In Review" | "Appealed" | "Paid" | "Denied - Final";
 
 export const CLAIM_STATUSES: ClaimStatus[] = [
-  'New',
-  'In Review',
-  'Appealed',
-  'Paid',
-  'Denied - Final',
+  "New",
+  "In Review",
+  "Appealed",
+  "Paid",
+  "Denied - Final",
 ];
 
-export type ActivityType = 'Call' | 'Email' | 'Chat' | 'Note';
+export type ActivityType = "Call" | "Email" | "Chat" | "Note";
 
-export const ACTIVITY_TYPES: ActivityType[] = ['Call', 'Email', 'Chat', 'Note'];
+export const ACTIVITY_TYPES: ActivityType[] = ["Call", "Email", "Chat", "Note"];
 
 export interface DataQualityFlag {
   code: string;
   label: string;
-  severity: 'error' | 'warning' | 'info';
+  severity: "error" | "warning" | "info";
   message?: string;
 }
 
@@ -80,6 +124,9 @@ export interface ClaimSummaryItem {
   needs_date_check: boolean;
   created_at: string | null;
   updated_at: string | null;
+  version: number;
+  /** Per-user desk pin. Undefined until the backend sends it. */
+  pinned?: boolean;
 }
 
 export interface WorkQueueSummary {
@@ -95,9 +142,29 @@ export interface ClaimsListResponse {
   total: number;
   page: number;
   page_size: number;
+  /** User's pins across every queue view. Omitted on older backends. */
+  pinned_count?: number;
   summary: WorkQueueSummary;
   accounts: AccountOption[];
   payers: PayerOption[];
+}
+
+export interface AttachPaymentPayload {
+  claim_id: number;
+  reason: string;
+}
+
+export interface AttachedPayment {
+  id: number;
+  claim_id: number;
+  account_id: string;
+  raw_claim_number: string;
+  normalized_claim_number: string;
+  payment_date: string;
+  amount_cents: number;
+  reference_raw: string;
+  reference_normalized: string;
+  is_unmatched: false;
 }
 
 export interface PaymentRecord {
@@ -158,6 +225,39 @@ export interface CreateActivityPayload {
   activity_date?: string;
 }
 
+export interface CallPayerPayload {
+  to_e164: string;
+  from_e164?: string;
+}
+
+export interface TextPayerPayload extends CallPayerPayload {
+  body: string;
+}
+
+export interface CommsActionResponse {
+  ok: boolean;
+  provider: string;
+  provider_sid: string | null;
+  status: string;
+  activity_id: number | null;
+  comms_event_id: number;
+}
+
+export interface CommsEvent {
+  id: number;
+  claim_id: number;
+  user_id: number | null;
+  activity_id: number | null;
+  channel: "voice" | "sms";
+  direction: "out" | "in";
+  e164_from: string;
+  e164_to: string;
+  provider: string;
+  provider_sid: string | null;
+  status: string;
+  created_at: string;
+}
+
 export interface UpdateActivityPayload {
   type?: ActivityType;
   note?: string;
@@ -168,6 +268,8 @@ export interface UpdateActivityPayload {
 export interface UpdateStatusPayload {
   status: ClaimStatus | string;
   reason?: string;
+  confirm_zero_cash?: boolean;
+  expected_version?: number;
 }
 
 export interface AiSummaryResponse {
@@ -273,6 +375,23 @@ export interface ImportResultResponse {
   message?: string;
 }
 
+export interface ImportBatchResponse extends ImportResultResponse {
+  id: number;
+  source: string;
+  status: string;
+  summary: Record<string, unknown>;
+  created_at: string;
+  issues: {
+    id: number;
+    file_name: string;
+    row_number: number | null;
+    severity: string;
+    code: string;
+    entity_key: string | null;
+    message: string;
+  }[];
+}
+
 export interface ClaimsQueryParams {
   view: ClaimView;
   account_id?: string;
@@ -280,6 +399,72 @@ export interface ClaimsQueryParams {
   status?: string;
   q?: string;
   has_flags?: boolean;
+  pinned?: boolean;
   page?: number;
   page_size?: number;
+}
+
+export interface PinResponse {
+  pinned: boolean;
+  claim_id: number | string;
+}
+
+/** True only when the server said so; an older backend without pins reads as unpinned. */
+export function isPinned(claim: { pinned?: boolean } | null | undefined): boolean {
+  return claim?.pinned === true;
+}
+
+/** Work-queue URL flag for the pinned filter: `?pinned=1` (also accepts `true`). */
+export function parsePinnedParam(raw: string | null): boolean {
+  return raw === "1" || raw === "true";
+}
+
+export type ModelProvider = "local" | "zdr";
+export type ModelTier = "compact" | "work" | "bulk";
+
+export interface LocalModel {
+  name: string;
+  source: ModelProvider;
+  tier: ModelTier;
+  parameter_size: string | null;
+  size_bytes: number | null;
+  family: string | null;
+  fits_vram_hint: boolean;
+  icon_hint: "cpu" | "gpu" | "cloud";
+  last_seen_at: string | null;
+}
+
+export interface LocalModels {
+  provider: ModelProvider;
+  selected_model: string;
+  zdr_configured: boolean;
+  llm_reachable: boolean;
+  catalog: LocalModel[];
+  cache: {
+    persisted: boolean;
+    ollama_tags_cached: boolean;
+    ttl_seconds: number;
+    catalog_refreshed_at: string | null;
+  };
+}
+
+export interface LocalRuntime {
+  provider?: ModelProvider;
+  llm_configured: boolean;
+  llm_reachable: boolean;
+  llm_model: string | null;
+  llm_timeout_seconds: number;
+  warmup_recommended: boolean;
+  cache?: Record<string, unknown> | null;
+  hardware?: Record<string, unknown> | null;
+}
+
+export interface LocalWarmupResponse {
+  ok: boolean;
+  llm_model: string | null;
+  warm: boolean;
+  error?: string | null;
+  load_duration_ms?: number | null;
+  total_duration_ms?: number | null;
+  eval_count?: number | null;
 }

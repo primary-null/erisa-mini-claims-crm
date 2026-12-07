@@ -1,5 +1,8 @@
-import { AlertTriangle, CalendarClock, CheckCircle2, Clock } from 'lucide-react';
-import { formatDate } from '../lib/format';
+import { CheckCircle2 } from "lucide-react";
+import { formatDate } from "../lib/format";
+import type { DataQualityFlag } from "../types/api";
+import { FlagList, flagTone } from "./FieldStamp";
+import { useHoverMetric } from "./HoverMetric";
 
 interface DeadlineBadgeProps {
   appealDeadline: string | null;
@@ -7,6 +10,10 @@ interface DeadlineBadgeProps {
   status: string;
   needsDateCheck: boolean;
   showDate?: boolean;
+  remainingOwedCents?: number;
+  paidAmountCents?: number;
+  /** Denial-received / deadline flags. Marked on this cell, not as chips. */
+  flags?: DataQualityFlag[];
 }
 
 export function DeadlineBadge({
@@ -15,83 +22,75 @@ export function DeadlineBadge({
   status,
   needsDateCheck,
   showDate = true,
+  remainingOwedCents = 0,
+  paidAmountCents = 0,
+  flags = [],
 }: DeadlineBadgeProps) {
-  if (status === 'Paid' || status === 'Denied - Final') {
+  const flagged = flags.length > 0;
+  const hover = useHoverMetric(flagged ? <FlagList flags={flags} /> : null);
+  // A flagged deadline gets a top-left corner bracket in the flag tone and
+  // explains itself on hover/focus.
+  const flagMark = flagged
+    ? `bracket bracket-tl bracket-${flagTone(flags)}`
+    : "";
+  const markProps = {
+    ...hover.trigger,
+    ...hover.description,
+    tabIndex: flagged ? 0 : undefined,
+    "data-flags": flagged ? flags.map((f) => f.code).join(" ") : undefined,
+  };
+
+  const isPaidClosed =
+    status === "Paid" && paidAmountCents > 0 && remainingOwedCents === 0;
+  if (status === "Denied - Final" || isPaidClosed) {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
-        <CheckCircle2 className="h-3.5 w-3.5 text-slate-500" />
+      <span
+        {...markProps}
+        className={`inline-flex items-center gap-1 py-0.5 pr-1 text-[11px] font-medium text-muted ${flagMark} ${flagged ? "pl-2" : ""}`}
+      >
+        <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 text-dim" />
         <span>Closed</span>
+        {hover.popover}
       </span>
     );
   }
 
   if (needsDateCheck || !appealDeadline || daysUntil === null) {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
-        <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-        <span>Needs Date Check</span>
+      <span {...markProps} className="stamp bracket tone-warn">
+        Needs Date Check
+        {hover.popover}
       </span>
     );
   }
 
+  let tone: string;
+  let text: string;
   if (daysUntil < 0) {
-    return (
-      <div className="inline-flex flex-col items-start gap-0.5">
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-100 px-2.5 py-1 text-xs font-semibold text-rose-900 ring-1 ring-inset ring-rose-300">
-          <Clock className="h-3.5 w-3.5 text-rose-700" />
-          <span className="tabular-nums">Expired {Math.abs(daysUntil)}d ago</span>
-        </span>
-        {showDate && (
-          <span className="pl-1 text-[11px] text-slate-500">
-            Due {formatDate(appealDeadline)}
-          </span>
-        )}
-      </div>
-    );
-  }
-
-  if (daysUntil <= 14) {
-    return (
-      <div className="inline-flex flex-col items-start gap-0.5">
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-800 ring-1 ring-inset ring-rose-200">
-          <Clock className="h-3.5 w-3.5 text-rose-600" />
-          <span className="tabular-nums">
-            {daysUntil === 0 ? 'Due today' : `${daysUntil}d left · Critical`}
-          </span>
-        </span>
-        {showDate && (
-          <span className="pl-1 text-[11px] text-slate-500">
-            Due {formatDate(appealDeadline)}
-          </span>
-        )}
-      </div>
-    );
-  }
-
-  if (daysUntil <= 30) {
-    return (
-      <div className="inline-flex flex-col items-start gap-0.5">
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
-          <CalendarClock className="h-3.5 w-3.5 text-amber-600" />
-          <span className="tabular-nums">{daysUntil}d left · Urgent</span>
-        </span>
-        {showDate && (
-          <span className="pl-1 text-[11px] text-slate-500">
-            Due {formatDate(appealDeadline)}
-          </span>
-        )}
-      </div>
-    );
+    tone = "tone-critical text-critical";
+    text = `Expired ${Math.abs(daysUntil)}d ago`;
+  } else if (daysUntil <= 14) {
+    tone = "tone-critical text-critical";
+    text = daysUntil === 0 ? "Due today" : `${daysUntil}d left · Critical`;
+  } else if (daysUntil <= 30) {
+    tone = "tone-warn text-warn";
+    text = `${daysUntil}d left · Urgent`;
+  } else {
+    tone = "tone-ok text-ok";
+    text = `${daysUntil}d left`;
   }
 
   return (
     <div className="inline-flex flex-col items-start gap-0.5">
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 ring-1 ring-inset ring-emerald-200">
-        <CalendarClock className="h-3.5 w-3.5 text-emerald-600" />
-        <span className="tabular-nums">{daysUntil}d left</span>
+      <span
+        {...markProps}
+        className={`mark-hairline py-px text-[11px] font-semibold tabular-nums ${tone} ${flagMark}`}
+      >
+        {text}
+        {hover.popover}
       </span>
       {showDate && (
-        <span className="pl-1 text-[11px] text-slate-500">
+        <span className="pl-2 font-mono text-[10px] text-dim">
           Due {formatDate(appealDeadline)}
         </span>
       )}

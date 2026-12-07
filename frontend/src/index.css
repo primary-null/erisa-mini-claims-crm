@@ -1,17 +1,722 @@
-@import "tailwindcss";
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap');
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant gray (&:where(.gray, .gray *));
+
+:root {
+  --canvas: #eef1f4;
+  --surface: #fbfcfd;
+  --lift: #e4eaef;
+  --line: #c9d3dc;
+  --line-strong: #aebccd;
+  --ink: #12181f;
+  --ink-soft: #2a3542;
+  --muted: #5a6b7c;
+  --dim: #7a8b9c;
+  --accent: #0f5c4c;
+  --accent-hover: #0c4a3d;
+  --accent-soft: #dceee8;
+  --accent-fg: #0f5c4c;
+  --ok: #1f7a5c;
+  --ok-soft: #d9f0e6;
+  --warn: #9a6b12;
+  --warn-soft: #f6ebd2;
+  --critical: #b42318;
+  --critical-soft: #f8d7d4;
+  --hold: #3d4f8f;
+  --hold-soft: #dde3f5;
+  --chart-grid: #d7e0ea;
+  --chart-tick: #5b6b7c;
+  --chart-recovered: #1f7a5c;
+  --chart-remaining: #8aa0b5;
+  --on-accent: #f7fbf9;
+  --login-wash: color-mix(in srgb, var(--accent-soft) 55%, transparent);
+  --shade: var(--ink);
+  --hover-shadow: color-mix(in srgb, var(--shade) 15%, transparent);
+  color-scheme: light;
+}
+
+.gray {
+  --canvas: #e1e5ea;
+  --surface: #f3f5f7;
+  --lift: #d6dde4;
+  --line: #bac4ce;
+  --line-strong: #7e8b99;
+  --ink: #202830;
+  --ink-soft: #35414d;
+  --muted: #475765;
+  --dim: #52606e;
+  --accent: #2c655e;
+  --accent-hover: #23564f;
+  --accent-soft: #d6e5e1;
+  --accent-fg: #285a54;
+  --ok: #316748;
+  --ok-soft: #d9e7dc;
+  --warn: #775416;
+  --warn-soft: #eee4d1;
+  --critical: #962f2c;
+  --critical-soft: #efdddc;
+  --hold: #475883;
+  --hold-soft: #dfe4ef;
+  --chart-grid: #cbd3dc;
+  --chart-tick: #52606e;
+  --chart-recovered: #3c7462;
+  --chart-remaining: #6e7d8c;
+  --on-accent: #f5f8f7;
+  --login-wash: #d2dadf;
+  color-scheme: light;
+}
+
+.dark {
+  --canvas: #0e1316;
+  --surface: #1b2227;
+  --lift: #293238;
+  --line: #323c43;
+  --line-strong: #697782;
+  --ink: #edf0ef;
+  --ink-soft: #cdd5d7;
+  --muted: #acb9bf;
+  --dim: #98a6ae;
+  --accent: #70a69b;
+  --accent-hover: #85b5a9;
+  --accent-soft: #243c38;
+  --accent-fg: #9bc0b7;
+  --ok: #89b59e;
+  --ok-soft: #263a33;
+  --warn: #d5b47b;
+  --warn-soft: #3a3225;
+  --critical: #dd958e;
+  --critical-soft: #3e2c2c;
+  --hold: #a4b3d4;
+  --hold-soft: #2c3547;
+  --chart-grid: #354049;
+  --chart-tick: #a3b0b7;
+  --chart-recovered: #88b5a4;
+  --chart-remaining: #677783;
+  --on-accent: #101b18;
+  --login-wash: #203331;
+  --shade: #030709;
+  --hover-shadow: color-mix(in srgb, var(--shade) 55%, transparent);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --font-sans: 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-lift: var(--lift);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-muted: var(--muted);
+  --color-dim: var(--dim);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-fg: var(--accent-fg);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-critical: var(--critical);
+  --color-critical-soft: var(--critical-soft);
+  --color-hold: var(--hold);
+  --color-hold-soft: var(--hold-soft);
+  --color-on-accent: var(--on-accent);
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  min-height: 100dvh;
+}
+
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-feature-settings: 'tnum' 1, 'ss01' 1;
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
 
 @layer base {
-  html {
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  }
-
-  body {
-    margin: 0;
-    background-color: #f8fafc;
-    color: #0f172a;
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  [role='menuitem'],
+  [role='option'] {
+    transition:
+      color 120ms ease,
+      background-color 120ms ease,
+      border-color 120ms ease,
+      box-shadow 120ms ease,
+      opacity 120ms ease;
   }
 }
 
-.tabular-nums {
+@keyframes desk-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes desk-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes desk-scrim {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.desk-enter {
+  animation: desk-fade 180ms ease-out;
+}
+
+.desk-dialog {
+  animation: desk-rise 180ms ease-out;
+}
+
+[role='menu'] {
+  animation: desk-rise 140ms ease-out;
+}
+
+[role='tooltip'].hover-metric:not([hidden]) {
+  animation: desk-fade 120ms ease-out;
+}
+
+.fixed.inset-0.z-50 {
+  animation: desk-scrim 160ms ease-out;
+}
+
+/* Keep the dialog scrim dark even when the theme's text is light. */
+.fixed.inset-0.z-50.bg-ink\/40 {
+  background-color: color-mix(in srgb, var(--shade) 40%, transparent);
+}
+
+.fixed.inset-0.z-50.bg-ink\/50 {
+  background-color: color-mix(in srgb, var(--shade) 50%, transparent);
+}
+
+.fixed.inset-0.z-50 > [role='dialog'],
+[role='dialog'][aria-modal='true'] > div:first-of-type {
+  animation: desk-rise 180ms ease-out;
+}
+
+.fixed.right-4.bottom-4 > [role='status'] {
+  animation: desk-rise 180ms ease-out;
+}
+
+dialog[open] {
+  animation: desk-rise 180ms ease-out;
+}
+
+dialog[open]::backdrop {
+  animation: desk-scrim 160ms ease-out;
+}
+
+button[aria-expanded] svg {
+  transition: transform 180ms ease;
+}
+
+.login-brand,
+.login-panel {
+  animation: desk-fade 220ms ease-out;
+}
+
+#root main {
+  animation: desk-fade 180ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .desk-enter,
+  .desk-dialog,
+  [role='menu'],
+  [role='tooltip'].hover-metric:not([hidden]),
+  .fixed.inset-0.z-50,
+  .fixed.inset-0.z-50 > [role='dialog'],
+  [role='dialog'][aria-modal='true'] > div:first-of-type,
+  .fixed.right-4.bottom-4 > [role='status'],
+  dialog[open],
+  .login-brand,
+  .login-panel,
+  #root main {
+    animation: none;
+  }
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.metric-rail {
+  display: grid;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.metric-pair {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto 1fr;
+}
+
+.metric-pair + .metric-pair {
+  border-top: 1px solid var(--line-strong);
+}
+
+@media (min-width: 768px) {
+  .metric-rail {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .metric-pair + .metric-pair {
+    border-top: 0;
+    border-left: 1px solid var(--line-strong);
+  }
+}
+
+.metric-pair-label {
+  grid-column: 1 / -1;
+  padding: 0.4rem 0.9rem 0;
+}
+
+.metric-cell {
+  min-width: 0;
+  padding: 0.45rem 0.9rem 0.75rem;
+  text-align: left;
+}
+
+.metric-cell + .metric-cell {
+  border-left: 1px solid var(--line);
+}
+
+.hover-metric {
+  position: fixed;
+  z-index: 40;
+  pointer-events: none;
+  max-width: min(19rem, calc(100vw - 16px));
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 3px 12px var(--hover-shadow);
+  padding: 0.5rem 0.7rem;
+  font-size: 0.75rem;
+  line-height: 1.4;
   font-variant-numeric: tabular-nums;
+}
+
+.metric-click {
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.metric-click:hover {
+  background: var(--lift);
+}
+
+.metric-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.metric-value {
+  margin-top: 0.2rem;
+  font-size: 1.2rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.metric-hint {
+  margin-top: 0.15rem;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.metric-critical .metric-value {
+  color: var(--critical);
+}
+
+.metric-warn .metric-value {
+  color: var(--warn);
+}
+
+.metric-ok .metric-value {
+  color: var(--ok);
+}
+
+.metric-hold .metric-value {
+  color: var(--hold);
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.kicker {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.login-stage {
+  display: grid;
+  min-height: 100vh;
+  background: var(--canvas);
+}
+
+.login-brand {
+  display: none;
+  flex-direction: column;
+  justify-content: center;
+  border-right: 1px solid var(--line);
+  background:
+    linear-gradient(180deg, var(--login-wash), transparent 42%),
+    var(--canvas);
+  padding: 3.5rem 3.25rem;
+}
+
+.login-facts {
+  margin: 2.25rem 0 0;
+  padding: 0;
+  list-style: none;
+  max-width: 22rem;
+}
+
+.login-facts li {
+  padding: 0.85rem 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-soft);
+}
+
+.login-facts .kicker {
+  display: block;
+  margin-bottom: 0.2rem;
+}
+
+.login-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 2.5rem 1.5rem 3rem;
+  background: var(--surface);
+}
+
+@media (min-width: 900px) {
+  .login-stage {
+    grid-template-columns: minmax(18rem, 1.05fr) minmax(22rem, 0.95fr);
+  }
+
+  .login-brand {
+    display: flex;
+  }
+
+  .login-panel {
+    padding: 3.5rem 4rem;
+  }
+}
+
+/* ------------------------------------------------------------------
+   Desk marks: stamps and brackets that sit on the field they describe,
+   not candy boxes beside it. Unfilled, square, existing tokens only;
+   light / gray / dark follow the html class tokens above.
+   ------------------------------------------------------------------ */
+
+@layer components {
+  .tone-ink { --mark: var(--ink); }
+  .tone-dim { --mark: var(--dim); }
+  .tone-muted { --mark: var(--muted); }
+  .tone-accent { --mark: var(--accent); }
+  .tone-ok { --mark: var(--ok); }
+  .tone-warn { --mark: var(--warn); }
+  .tone-critical { --mark: var(--critical); }
+  .tone-hold { --mark: var(--hold); }
+
+  /* Typographic stamp: mono caps in the tone colour, no fill. */
+  .stamp {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 3px 5px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    color: var(--mark, var(--muted));
+  }
+
+  /* Rubber stamp: 1px square frame, never filled, never rounded. */
+  .stamp-frame {
+    box-shadow: inset 0 0 0 1px var(--mark, var(--muted));
+  }
+
+  /* Sentence-case stamp for long flag labels. */
+  .stamp-plain {
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  /* Ruled stamp: underline only (Paid). */
+  .stamp-rule {
+    padding: 2px 0 3px;
+    border-bottom: 2px solid var(--mark, var(--muted));
+  }
+
+  /* Hairline: a 2px rule on the left edge of the text (In Review, deadlines). */
+  .mark-hairline {
+    padding-left: 6px;
+    box-shadow: inset 2px 0 0 var(--mark, var(--muted));
+  }
+
+  /* Corner brackets. .bracket draws top-left + bottom-right L marks around
+     whatever it wraps; .bracket-tl keeps only the top-left corner. The
+     bracket colour can differ from the text via --bracket. */
+  .bracket {
+    position: relative;
+  }
+
+  .bracket::before,
+  .bracket::after {
+    content: '';
+    position: absolute;
+    width: 6px;
+    height: 6px;
+    pointer-events: none;
+    border-color: var(--bracket, var(--mark, var(--muted)));
+    border-style: solid;
+  }
+
+  .bracket::before {
+    top: 0;
+    left: 0;
+    border-width: 2px 0 0 2px;
+  }
+
+  .bracket::after {
+    right: 0;
+    bottom: 0;
+    border-width: 0 2px 2px 0;
+  }
+
+  .bracket-tl::after {
+    display: none;
+  }
+
+  .bracket-ink { --bracket: var(--ink); }
+  .bracket-warn { --bracket: var(--warn); }
+  .bracket-critical { --bracket: var(--critical); }
+  .bracket-hold { --bracket: var(--hold); }
+
+  /* A field value (or pair of values) bracketed in place. */
+  .field-bracket {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 0.4rem;
+    padding: 3px 7px 3px 8px;
+  }
+
+  .field-bracket[tabindex]:focus-visible,
+  .stamp[tabindex]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  /* Inline stamp label that rides after a bracketed value. */
+  .field-stamp-label {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    color: var(--mark, var(--muted));
+  }
+
+  /* Pinned work-queue row: an ink hairline on the leading edge. */
+  tr.desk-pinned > td:first-child {
+    box-shadow: inset 2px 0 0 var(--ink);
+  }
+
+  /* Pin control: quiet until pinned. */
+  .pin-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.375rem;
+    height: 1.375rem;
+    color: var(--dim);
+    transition: color 120ms ease;
+  }
+
+  .pin-toggle:hover {
+    color: var(--ink);
+  }
+
+  .pin-toggle[data-pinned='true'] {
+    color: var(--ink);
+  }
+
+  .pin-toggle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .pin-toggle:disabled {
+    opacity: 0.6;
+  }
+}
+
+/* Phone/tablet: keep the Hybrid header, make it tappable. Not a second product. */
+header.sticky {
+  padding-top: env(safe-area-inset-top);
+}
+
+.fixed.right-4.bottom-4 {
+  right: max(1rem, env(safe-area-inset-right));
+  bottom: max(1rem, env(safe-area-inset-bottom));
+}
+
+@media (hover: none) {
+  button,
+  a,
+  [role='menuitem'] {
+    -webkit-tap-highlight-color: color-mix(in srgb, var(--accent) 18%, transparent);
+    touch-action: manipulation;
+  }
+}
+
+.desk-split {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+}
+
+@media (min-width: 1024px) {
+  .desk-split {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 1.25rem;
+    align-items: start;
+  }
+}
+
+.desk-pane {
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 0.75rem 0.85rem 1rem;
+}
+
+@media (max-width: 767px) {
+  nav[aria-label='Primary navigation'] a {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    justify-content: center;
+    padding-inline: 0.5rem;
+  }
+
+  nav[aria-label='Primary navigation'] a > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  header .leading-tight {
+    display: none;
+  }
+
+  header a[aria-label='Settings'] {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  header a[aria-label='Settings'] > .settings-label,
+  header button[aria-pressed] > .split-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  header button[aria-haspopup='menu'] {
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+  }
+
+  header button[aria-haspopup='menu'] .font-mono {
+    display: none;
+  }
+
+  .pin-toggle {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  [role='dialog'][aria-modal='true'] {
+    padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+      max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  }
 }

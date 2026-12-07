@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { AlertTriangle, Loader2, X } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from "react";
+import { AlertTriangle, Loader2, X } from "lucide-react";
 
 interface ReopenReasonModalProps {
   open: boolean;
@@ -20,13 +20,13 @@ export function ReopenReasonModal({
   onCancel,
   onConfirm,
 }: ReopenReasonModalProps) {
-  const [reason, setReason] = useState('');
+  const [reason, setReason] = useState("");
   const [zeroCashAck, setZeroCashAck] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
-      setReason('');
+      setReason("");
       setZeroCashAck(false);
       setLocalError(null);
     }
@@ -38,12 +38,12 @@ export function ReopenReasonModal({
     e.preventDefault();
     const trimmed = reason.trim();
     if (!trimmed) {
-      setLocalError('A reopen reason is required when leaving Denied - Final.');
+      setLocalError("A reopen reason is required when leaving Denied - Final.");
       return;
     }
     if (requireZeroCashAck && !zeroCashAck) {
       setLocalError(
-        'Acknowledge that verified matched payments are $0.00 before marking Paid.'
+        "Acknowledge that verified matched payments are $0.00 before marking Paid.",
       );
       return;
     }
@@ -56,23 +56,26 @@ export function ReopenReasonModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="reopen-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-xs"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+      <div className="w-full max-w-lg border border-line bg-surface p-6 shadow-xl">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-600">
-              <AlertTriangle className="h-5 w-5" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center bg-warn-soft text-warn">
+              <AlertTriangle aria-hidden="true" className="h-5 w-5" />
             </div>
             <div>
               <h2
                 id="reopen-modal-title"
-                className="text-base font-semibold text-slate-900"
+                className="text-base font-semibold text-ink"
               >
                 Reopen Denied - Final Claim
               </h2>
-              <p className="text-xs text-slate-500">
-                Moving status to <span className="font-semibold text-slate-700">{targetStatus}</span>
+              <p className="text-xs text-dim">
+                Moving status to{" "}
+                <span className="font-semibold text-ink-soft">
+                  {targetStatus}
+                </span>
               </p>
             </div>
           </div>
@@ -81,23 +84,26 @@ export function ReopenReasonModal({
             onClick={onCancel}
             disabled={isSubmitting}
             aria-label="Close modal"
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className=" p-1 text-dim hover:bg-lift hover:text-ink-soft"
           >
-            <X className="h-5 w-5" />
+            <X aria-hidden="true" className="h-5 w-5" />
           </button>
         </div>
 
-        <p className="mt-4 text-sm leading-relaxed text-slate-600">
-          This claim is currently marked <strong>Denied - Final</strong>. Document why it is being reopened for the audit trail (for example, new payer EOB received, clerical coding correction, or escalated ERISA review).
+        <p className="mt-4 text-sm leading-relaxed text-muted">
+          This claim is currently marked <strong>Denied - Final</strong>.
+          Document why it is being reopened for the audit trail (for example,
+          new payer EOB received, clerical coding correction, or escalated ERISA
+          review).
         </p>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           <div>
             <label
               htmlFor="reopen-reason-input"
-              className="block text-sm font-medium text-slate-700"
+              className="block text-sm font-medium text-ink-soft"
             >
-              Reopen reason <span className="text-rose-600">*</span>
+              Reopen reason <span className="text-critical">*</span>
             </label>
             <textarea
               id="reopen-reason-input"
@@ -110,10 +116,10 @@ export function ReopenReasonModal({
                 if (localError) setLocalError(null);
               }}
               placeholder="Explain why this finalized denial is being reopened…"
-              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 focus:outline-none"
+              className="mt-1.5 w-full border border-line-strong bg-surface px-3 py-2 text-sm text-ink placeholder:text-dim focus:border-accent focus:ring-2 focus:ring-accent/20 focus:outline-none"
             />
             {requireZeroCashAck && (
-              <label className="mt-3 flex items-start gap-2 text-sm text-slate-700">
+              <label className="mt-3 flex items-start gap-2 text-sm text-ink-soft">
                 <input
                   type="checkbox"
                   checked={zeroCashAck}
@@ -121,16 +127,17 @@ export function ReopenReasonModal({
                     setZeroCashAck(e.target.checked);
                     if (localError) setLocalError(null);
                   }}
-                  className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-800 focus:ring-blue-600"
+                  className="mt-1 h-4 w-4 rounded border-line-strong text-accent-fg focus:ring-accent"
                 />
                 <span>
-                  Verified matched payments on this claim are <strong>$0.00</strong>.
-                  A claim is paid only when payer money arrives. I still want to mark it Paid.
+                  Verified matched payments on this claim are{" "}
+                  <strong>$0.00</strong>. A claim is paid only when payer money
+                  arrives. I still want to mark it Paid.
                 </span>
               </label>
             )}
             {(localError || serverError) && (
-              <p className="mt-1.5 text-xs font-medium text-rose-700">
+              <p className="mt-1.5 text-xs font-medium text-critical">
                 {localError ?? serverError}
               </p>
             )}
@@ -141,16 +148,16 @@ export function ReopenReasonModal({
               type="button"
               onClick={onCancel}
               disabled={isSubmitting}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              className=" border border-line-strong bg-surface px-4 py-2 text-sm font-medium text-ink-soft hover:bg-lift disabled:opacity-60"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
-              className="inline-flex items-center gap-2 rounded-lg bg-blue-900 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+              className="inline-flex items-center gap-2 bg-accent px-4 py-2 text-sm font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-60"
             >
-              {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+              {isSubmitting && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
               <span>Confirm Reopen</span>
             </button>
           </div>

@@ -1,45 +1,59 @@
-import { useState, type FormEvent } from 'react';
-import { Link, useParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CollapseSection } from "../components/CollapseSection";
+import { LocalAiGenerate } from "../components/LocalAiGenerate";
+import { useHoverMetric } from "../components/HoverMetric";
+import { useEffect, useState, type FormEvent } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AlertCircle,
   AlertTriangle,
-  ArrowLeft,
-  Building2,
   Calendar,
   CheckCircle2,
   ChevronDown,
-  ChevronUp,
-  CreditCard,
+  ChevronLeft,
+  FileDiff,
   FileText,
   History,
+  Hospital,
   Loader2,
   Mail,
   MessageSquare,
+  OctagonAlert,
   Pencil,
   Phone,
-  Shield,
-  Sparkles,
+  ReceiptText,
+  ShieldCheck,
   StickyNote,
-} from 'lucide-react';
-import { api, ApiError } from '../lib/api';
+} from "lucide-react";
+import { api, ApiError } from "../lib/api";
 import {
+  formatAiUnavailableMessage,
   formatDate,
   formatDateTime,
   formatUsd,
   todayIsoDate,
-} from '../lib/format';
+} from "../lib/format";
 import {
   ACTIVITY_TYPES,
   CLAIM_STATUSES,
   type ActivityItem,
   type ActivityType,
   type AiSummaryResponse,
-} from '../types/api';
-import { DeadlineBadge } from '../components/DeadlineBadge';
-import { StatusBadge } from '../components/StatusBadge';
-import { FlagBadge } from '../components/FlagBadge';
-import { ReopenReasonModal } from '../components/ReopenReasonModal';
+  type ClaimDetail,
+  type DataQualityFlag,
+  isPinned,
+} from "../types/api";
+import { DeadlineBadge } from "../components/DeadlineBadge";
+import { StatusBadge } from "../components/StatusBadge";
+import { FlagBadge } from "../components/FlagBadge";
+import {
+  FieldStamp,
+  FlagList,
+  PinButton,
+  partitionFlags,
+} from "../components/FieldStamp";
+import { ReopenReasonModal } from "../components/ReopenReasonModal";
+import { ReachPayer } from "../components/ReachPayer";
+import { forgetSessionPlaceIfPath } from "../lib/sessionPlace";
 
 const ACTIVITY_TYPE_META: Record<
   ActivityType,
@@ -47,38 +61,39 @@ const ACTIVITY_TYPE_META: Record<
 > = {
   Call: {
     icon: Phone,
-    badgeClass: 'bg-blue-50 text-blue-800 ring-blue-200',
+    badgeClass: "bg-accent-soft text-accent-fg ring-accent/30",
   },
   Email: {
     icon: Mail,
-    badgeClass: 'bg-indigo-50 text-indigo-800 ring-indigo-200',
+    badgeClass: "bg-hold-soft text-ink ring-line",
   },
   Chat: {
     icon: MessageSquare,
-    badgeClass: 'bg-teal-50 text-teal-800 ring-teal-200',
+    badgeClass: "bg-ok-soft text-ok ring-ok/30",
   },
   Note: {
     icon: StickyNote,
-    badgeClass: 'bg-slate-100 text-slate-700 ring-slate-200',
+    badgeClass: "bg-lift text-ink-soft ring-line",
   },
 };
 
 export function ClaimDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const claimId = id ?? '';
+  const claimId = id ?? "";
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   // Status update + Reopen Reason modal state
   const [pendingReopenStatus, setPendingReopenStatus] = useState<string | null>(
-    null
+    null,
   );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
 
   // New activity composer state
-  const [newType, setNewType] = useState<ActivityType>('Call');
+  const [newType, setNewType] = useState<ActivityType>("Call");
   const [newDate, setNewDate] = useState<string>(todayIsoDate());
-  const [newNote, setNewNote] = useState('');
+  const [newNote, setNewNote] = useState("");
   const [composerError, setComposerError] = useState<string | null>(null);
 
   // AI Summary state
@@ -86,30 +101,50 @@ export function ClaimDetailPage() {
   const [aiError, setAiError] = useState<string | null>(null);
 
   const claimQuery = useQuery({
-    queryKey: ['claim', claimId],
+    queryKey: ["claim", claimId],
     queryFn: () => api.getClaim(claimId),
     enabled: Boolean(claimId),
   });
 
+  useEffect(() => {
+    const err = claimQuery.error;
+    if (!(err instanceof ApiError) || err.status !== 404 || !claimId) return;
+    forgetSessionPlaceIfPath(`/claims/${claimId}`);
+    navigate("/work-queue", { replace: true });
+  }, [claimQuery.error, claimId, navigate]);
+
   const statusMutation = useMutation({
-    mutationFn: ({ status, reason }: { status: string; reason?: string }) =>
-      api.updateClaimStatus(claimId, { status, reason }),
+    mutationFn: ({
+      status,
+      reason,
+      confirm_zero_cash,
+    }: {
+      status: string;
+      reason?: string;
+      confirm_zero_cash?: boolean;
+    }) =>
+      api.updateClaimStatus(claimId, {
+        status,
+        reason,
+        confirm_zero_cash,
+        expected_version: claimQuery.data?.version,
+      }),
     onSuccess: (updated) => {
       setPendingReopenStatus(null);
       setStatusError(null);
       setStatusMessage(`Status updated to ${updated.status}.`);
-      void queryClient.invalidateQueries({ queryKey: ['claim', claimId] });
-      void queryClient.invalidateQueries({ queryKey: ['claims'] });
-      void queryClient.invalidateQueries({ queryKey: ['claims'] });
-      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ["claim", claimId] });
+      void queryClient.invalidateQueries({ queryKey: ["claims"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (err) => {
       const msg =
-        err instanceof ApiError
-          ? err.detail
-          : 'Could not update claim status.';
+        err instanceof ApiError ? err.detail : "Could not update claim status.";
       setStatusError(msg);
       setStatusMessage(null);
+      if (err instanceof ApiError && err.status === 409) {
+        void queryClient.invalidateQueries({ queryKey: ["claim", claimId] });
+      }
     },
   });
 
@@ -121,36 +156,37 @@ export function ClaimDetailPage() {
         activity_date: newDate || undefined,
       }),
     onSuccess: () => {
-      setNewNote('');
+      setNewNote("");
       setComposerError(null);
-      void queryClient.invalidateQueries({ queryKey: ['claim', claimId] });
+      void queryClient.invalidateQueries({ queryKey: ["claim", claimId] });
     },
     onError: (err) => {
       setComposerError(
         err instanceof ApiError
           ? err.detail
-          : 'Could not save activity. Please try again.'
+          : "Could not save activity. Please try again.",
       );
     },
   });
 
   const aiSummaryMutation = useMutation({
-    mutationFn: () => api.generateClaimAiSummary(claimId),
+    mutationFn: async (prepareRuntime: () => Promise<void>) => {
+      await prepareRuntime();
+      return api.generateClaimAiSummary(claimId);
+    },
     onSuccess: (res) => {
       setAiSummary(res);
       setAiError(null);
     },
     onError: (err) => {
+      const keepWorking =
+        "You can keep working this claim and try the summary again later.";
       if (err instanceof ApiError) {
         setAiError(
-          err.status === 503 || err.status === 502 || err.status === 0
-            ? 'AI summary service is currently unavailable. You can continue working this claim normally and retry later.'
-            : err.detail
+          formatAiUnavailableMessage(err.status, err.detail, keepWorking),
         );
       } else {
-        setAiError(
-          'AI summary service is currently unavailable. Please try again shortly.'
-        );
+        setAiError(keepWorking);
       }
     },
   });
@@ -161,53 +197,79 @@ export function ClaimDetailPage() {
     setStatusError(null);
     setStatusMessage(null);
 
-    if (current === 'Denied - Final' && nextStatus !== 'Denied - Final') {
-      setPendingReopenStatus(nextStatus);
-      return;
-    }
-
-    if (
-      nextStatus === 'Paid' &&
-      claimQuery.data &&
-      claimQuery.data.paid_amount_cents === 0
-    ) {
+    const zeroCash =
+      nextStatus === "Paid" && claimQuery.data?.paid_amount_cents === 0;
+    if (zeroCash) {
       const confirmed = window.confirm(
-        'Verified payments on this claim are $0.00. A claim is paid only when payer money arrives, not when a status or call note says it will. Mark as Paid anyway?'
+        "Verified payments on this claim are $0.00. A claim is paid only when payer money arrives, not when a status or call note says it will. Mark as Paid anyway?",
       );
       if (!confirmed) return;
     }
 
-    statusMutation.mutate({ status: nextStatus });
+    if (current === "Denied - Final") {
+      setPendingReopenStatus(nextStatus);
+      return;
+    }
+
+    statusMutation.mutate({
+      status: nextStatus,
+      confirm_zero_cash: zeroCash,
+    });
   }
 
   function handleConfirmReopen(reason: string) {
     if (!pendingReopenStatus) return;
-    statusMutation.mutate({ status: pendingReopenStatus, reason });
+    const zeroCash =
+      pendingReopenStatus === "Paid" &&
+      (claimQuery.data?.paid_amount_cents ?? 0) === 0;
+    statusMutation.mutate({
+      status: pendingReopenStatus,
+      reason,
+      confirm_zero_cash: zeroCash,
+    });
   }
 
   function handleCreateActivity(e: FormEvent) {
     e.preventDefault();
     if (!newNote.trim()) {
-      setComposerError('Please enter a brief note describing the activity.');
+      setComposerError("Please enter a brief note describing the activity.");
       return;
     }
     setComposerError(null);
     createActivityMutation.mutate();
   }
 
+  const claim = claimQuery.data;
+  const marks = partitionFlags(claim?.flags ?? []);
+  const paidHover = useHoverMetric(claim && (
+    <>
+      <div>
+        {`${claim.payments.length} matched ${claim.payments.length === 1 ? "payment" : "payments"} totaling ${formatUsd(claim.paid_amount_cents)} verified paid.`}
+      </div>
+      {marks.paid.length > 0 && (
+        <div className="mt-1.5 border-t border-line pt-1.5">
+          <FlagList flags={marks.paid} />
+        </div>
+      )}
+    </>
+  ));
+  const remainingHover = useHoverMetric(claim && (
+    `Expected recovery (${formatUsd(claim.expected_amount_cents)}) minus verified paid (${formatUsd(claim.paid_amount_cents)}), with a minimum balance of zero.`
+  ));
+
   if (claimQuery.isLoading) {
     return (
       <div className="space-y-6">
         <Link
           to="/work-queue"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-ink"
         >
-          <ArrowLeft className="h-4 w-4" />
+          <ChevronLeft aria-hidden="true" className="h-4 w-4" />
           <span>Back to Work Queue</span>
         </Link>
-        <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-xs">
-          <div className="flex items-center gap-3 text-slate-600">
-            <Loader2 className="h-5 w-5 animate-spin text-blue-800" />
+        <div className=" border border-line bg-surface p-8 ">
+          <div className="flex items-center gap-3 text-muted">
+            <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin text-accent-fg" />
             <span className="text-sm font-medium">Loading claim details…</span>
           </div>
         </div>
@@ -215,32 +277,32 @@ export function ClaimDetailPage() {
     );
   }
 
-  if (claimQuery.isError || !claimQuery.data) {
+  if (claimQuery.isError || !claim) {
     return (
       <div className="space-y-6">
         <Link
           to="/work-queue"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-ink"
         >
-          <ArrowLeft className="h-4 w-4" />
+          <ChevronLeft aria-hidden="true" className="h-4 w-4" />
           <span>Back to Work Queue</span>
         </Link>
-        <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6">
+        <div className=" border border-critical/30 bg-critical-soft p-6">
           <div className="flex items-start gap-3">
-            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+            <OctagonAlert aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-critical" />
             <div>
-              <h2 className="text-base font-semibold text-rose-900">
+              <h2 className="text-base font-semibold text-critical">
                 Unable to load claim
               </h2>
-              <p className="mt-1 text-sm text-rose-800">
+              <p className="mt-1 text-sm text-critical">
                 {claimQuery.error instanceof ApiError
                   ? claimQuery.error.detail
-                  : 'This claim could not be found or the server is unreachable.'}
+                  : "This claim could not be found or the server is unreachable."}
               </p>
               <button
                 type="button"
                 onClick={() => void claimQuery.refetch()}
-                className="mt-3 rounded-lg bg-rose-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-800"
+                className="mt-3 bg-critical px-3.5 py-2 text-xs font-semibold text-on-accent hover:bg-critical"
               >
                 Retry
               </button>
@@ -251,8 +313,6 @@ export function ClaimDetailPage() {
     );
   }
 
-  const claim = claimQuery.data;
-
   return (
     <div className="space-y-6">
       {/* Top Breadcrumb + Header */}
@@ -260,51 +320,56 @@ export function ClaimDetailPage() {
         <div>
           <Link
             to="/work-queue"
-            className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500 hover:text-blue-900"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-dim hover:text-accent-fg"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
+            <ChevronLeft aria-hidden="true" className="h-3.5 w-3.5" />
             <span>Back to Work Queue</span>
           </Link>
-          <div className="mt-2 flex flex-wrap items-center gap-3">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <PinButton
+              claimId={claimId}
+              pinned={isPinned(claim)}
+              className="-ml-1"
+            />
+            <h1 className="text-2xl font-bold tracking-tight text-ink">
               Claim #{claim.normalized_claim_number}
             </h1>
             <StatusBadge status={claim.status} />
             {claim.patient_ref && (
-              <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-700">
+              <span className="font-mono text-xs text-dim">
                 {claim.patient_ref}
               </span>
             )}
           </div>
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-600">
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">
             <span className="inline-flex items-center gap-1.5">
-              <Building2 className="h-4 w-4 text-slate-400" />
-              <strong className="font-medium text-slate-800">
+              <Hospital aria-hidden="true" className="h-4 w-4 text-dim" />
+              <strong className="font-medium text-ink-soft">
                 {claim.hospital_name}
-              </strong>{' '}
+              </strong>{" "}
               ({claim.account_id})
               {claim.hospital_city && claim.hospital_state
                 ? ` · ${claim.hospital_city}, ${claim.hospital_state}`
-                : ''}
+                : ""}
             </span>
             <span>
-              Payer:{' '}
+              Payer:{" "}
               {claim.payer_name ? (
-                <strong className="font-medium text-slate-800">
+                <strong className="font-medium text-ink-soft">
                   {claim.payer_name}
                 </strong>
               ) : (
-                <span className="font-medium text-amber-700">Missing payer</span>
+                <span className="font-medium text-warn">Missing payer</span>
               )}
             </span>
           </div>
         </div>
 
         {/* Status Control */}
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+        <div className=" border border-line bg-surface p-3.5 ">
           <label
             htmlFor="claim-status-select"
-            className="block text-xs font-semibold uppercase tracking-wide text-slate-500"
+            className="block text-xs font-semibold uppercase tracking-wide text-dim"
           >
             Claim Status
           </label>
@@ -314,7 +379,7 @@ export function ClaimDetailPage() {
               value={claim.status}
               disabled={statusMutation.isPending}
               onChange={(e) => handleStatusSelect(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-900 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 focus:outline-none disabled:opacity-60"
+              className=" border border-line-strong bg-surface px-3 py-1.5 text-sm font-semibold text-ink focus:border-accent focus:ring-2 focus:ring-accent/20 focus:outline-none disabled:opacity-60"
             >
               {CLAIM_STATUSES.map((s) => (
                 <option key={s} value={s}>
@@ -323,22 +388,22 @@ export function ClaimDetailPage() {
               ))}
             </select>
             {statusMutation.isPending && (
-              <Loader2 className="h-4 w-4 animate-spin text-blue-800" />
+              <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin text-accent-fg" />
             )}
           </div>
-          {claim.status === 'Denied - Final' && (
-            <p className="mt-1.5 text-[11px] text-amber-700">
+          {claim.status === "Denied - Final" && (
+            <p className="mt-1.5 text-[11px] text-warn">
               Reopening requires a written reason.
             </p>
           )}
           {statusMessage && (
-            <p className="mt-1.5 flex items-center gap-1 text-xs font-medium text-emerald-700">
-              <CheckCircle2 className="h-3.5 w-3.5" />
+            <p className="mt-1.5 flex items-center gap-1 text-xs font-medium text-ok">
+              <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5" />
               <span>{statusMessage}</span>
             </p>
           )}
           {statusError && !pendingReopenStatus && (
-            <p className="mt-1.5 text-xs font-medium text-rose-700">
+            <p className="mt-1.5 text-xs font-medium text-critical">
               {statusError}
             </p>
           )}
@@ -348,59 +413,65 @@ export function ClaimDetailPage() {
       {/* Financial Truth Bar */}
       <section
         aria-label="Financial truth bar"
-        className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
+        className="overflow-hidden border border-line bg-surface "
       >
-        <div className="grid divide-y divide-slate-200 sm:grid-cols-2 sm:divide-y-0 sm:divide-x lg:grid-cols-5">
+        <div className="grid divide-y divide-line sm:grid-cols-2 sm:divide-y-0 sm:divide-x lg:grid-cols-5">
           <div className="p-4">
-            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+            <div className="text-xs font-semibold uppercase tracking-wide text-dim">
               Billed
             </div>
-            <div className="mt-1.5 text-xl font-bold tabular-nums text-slate-900">
+            <div className="mt-1.5 text-xl font-bold tabular-nums text-ink">
               {formatUsd(claim.billed_amount_cents)}
             </div>
-            <div className="mt-0.5 text-xs text-slate-500">
+            <div className="mt-0.5 text-xs text-dim">
               DOS {formatDate(claim.date_of_service)}
             </div>
           </div>
 
           <div className="p-4">
-            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+            <div className="text-xs font-semibold uppercase tracking-wide text-dim">
               Expected
             </div>
-            <div className="mt-1.5 text-xl font-bold tabular-nums text-slate-900">
-              {formatUsd(claim.expected_amount_cents)}
+            <div className="mt-1.5 text-xl font-bold tabular-nums text-ink">
+              <FieldStamp flags={marks.expected} className="-ml-2">
+                {formatUsd(claim.expected_amount_cents)}
+              </FieldStamp>
             </div>
-            <div className="mt-0.5 text-xs text-slate-500">
-              {claim.denial_reason ?? 'Contracted expected recovery'}
+            <div className="mt-0.5 text-xs text-dim">
+              {claim.denial_reason ?? "Contracted expected recovery"}
             </div>
           </div>
 
-          <div className="p-4">
-            <div className="text-xs font-semibold uppercase tracking-wide text-emerald-700">
+          <div className="p-4" tabIndex={0} {...paidHover.trigger} {...paidHover.description}>
+            {paidHover.popover}
+            <div className="text-xs font-semibold uppercase tracking-wide text-ok">
               Verified Paid
             </div>
-            <div className="mt-1.5 text-xl font-bold tabular-nums text-emerald-700">
-              {formatUsd(claim.paid_amount_cents)}
+            <div className="mt-1.5 text-xl font-bold tabular-nums text-ok">
+              <FieldStamp flags={marks.paid} describe={false} className="-ml-2">
+                {formatUsd(claim.paid_amount_cents)}
+              </FieldStamp>
             </div>
-            <div className="mt-0.5 text-xs text-slate-500">
+            <div className="mt-0.5 text-xs text-dim">
               Matched payments only ({claim.payments.length})
             </div>
           </div>
 
-          <div className="p-4">
-            <div className="text-xs font-semibold uppercase tracking-wide text-blue-900">
+          <div className="p-4" tabIndex={0} {...remainingHover.trigger} {...remainingHover.description}>
+            {remainingHover.popover}
+            <div className="text-xs font-semibold uppercase tracking-wide text-accent-fg">
               Remaining Owed
             </div>
-            <div className="mt-1.5 text-xl font-bold tabular-nums text-slate-900">
+            <div className="mt-1.5 text-xl font-bold tabular-nums text-ink">
               {formatUsd(claim.remaining_owed_cents)}
             </div>
-            <div className="mt-0.5 text-xs text-slate-500">
+            <div className="mt-0.5 text-xs text-dim">
               Expected minus verified paid
             </div>
           </div>
 
           <div className="p-4">
-            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+            <div className="text-xs font-semibold uppercase tracking-wide text-dim">
               Appeal Deadline
             </div>
             <div className="mt-1.5">
@@ -409,26 +480,24 @@ export function ClaimDetailPage() {
                 daysUntil={claim.days_until_deadline}
                 status={claim.status}
                 needsDateCheck={claim.needs_date_check}
+                remainingOwedCents={claim.remaining_owed_cents}
+                paidAmountCents={claim.paid_amount_cents}
+                flags={marks.deadline}
               />
             </div>
-            <div className="mt-1 text-[11px] text-slate-500">
+            <div className="mt-1 text-[11px] text-dim">
               Denial rec&apos;d: {formatDate(claim.denial_received_date)}
             </div>
           </div>
         </div>
 
-        {/* Data-Quality Alerts Bar */}
-        {claim.flags.length > 0 && (
-          <div className="border-t border-amber-200 bg-amber-50/70 px-4 py-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-amber-900">
-                <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                Data-Quality Alerts:
-              </span>
-              {claim.flags.map((flag) => (
-                <FlagBadge key={flag.code} flag={flag} />
-              ))}
-            </div>
+        {/* Flags with no field on this page; field flags sit on their field. */}
+        {marks.other.length > 0 && (
+          <div className="flex items-center gap-2 overflow-hidden border-t border-line px-4 py-1.5 whitespace-nowrap">
+            <span className="kicker">Also flagged</span>
+            {marks.other.map((flag) => (
+              <FlagBadge key={flag.code} flag={flag} />
+            ))}
           </div>
         )}
       </section>
@@ -438,40 +507,35 @@ export function ClaimDetailPage() {
         {/* Left Main Column: Claim Facts + Activity Composer + Timeline */}
         <div className="space-y-6 lg:col-span-8">
           {/* Key Dates Strip */}
-          <div className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-xs sm:grid-cols-4">
+          <div className="grid gap-3 border border-line bg-surface p-4 text-xs sm:grid-cols-4">
+            <ServiceDenialDates claim={claim} flags={marks.dates} />
             <div>
-              <div className="font-medium text-slate-500">Date of Service</div>
-              <div className="mt-0.5 font-semibold text-slate-900">
-                {formatDate(claim.date_of_service)}
-              </div>
-            </div>
-            <div>
-              <div className="font-medium text-slate-500">Denial Date</div>
-              <div className="mt-0.5 font-semibold text-slate-900">
-                {formatDate(claim.denial_date)}
-              </div>
-            </div>
-            <div>
-              <div className="font-medium text-slate-500">Denial Received</div>
-              <div className="mt-0.5 font-semibold text-slate-900">
+              <div className="font-medium text-dim">Denial Received</div>
+              <div className="mt-0.5 font-semibold text-ink">
                 {formatDate(claim.denial_received_date)}
               </div>
             </div>
             <div>
-              <div className="font-medium text-slate-500">Next Follow-up</div>
-              <div className="mt-0.5 font-semibold text-slate-900">
+              <div className="font-medium text-dim">Next Follow-up</div>
+              <div className="mt-0.5 font-semibold text-ink">
                 {formatDate(claim.next_follow_up)}
               </div>
             </div>
           </div>
 
+          <ReachPayer
+            key={claimId}
+            claimId={claimId}
+            claimNumber={claim.claim_number}
+            payerName={claim.payer_name}
+          />
+
           {/* Activity Composer */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-            <h2 className="text-base font-semibold text-slate-900">
-              Log Activity
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Record payer calls, hospital emails, chats, or internal notes. Author is automatically stamped from your signed-in account.
+          <section className=" border border-line bg-surface p-5 ">
+            <h2 className="text-base font-semibold text-ink">Log Activity</h2>
+            <p className="mt-0.5 text-xs text-dim">
+              Record payer calls, hospital emails, chats, or internal notes.
+              Author is automatically stamped from your signed-in account.
             </p>
 
             <form onSubmit={handleCreateActivity} className="mt-4 space-y-4">
@@ -479,7 +543,7 @@ export function ClaimDetailPage() {
                 <div
                   role="group"
                   aria-label="Activity type"
-                  className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1"
+                  className="inline-flex border border-line bg-canvas p-1"
                 >
                   {ACTIVITY_TYPES.map((type) => {
                     const Icon = ACTIVITY_TYPE_META[type].icon;
@@ -490,13 +554,13 @@ export function ClaimDetailPage() {
                         type="button"
                         onClick={() => setNewType(type)}
                         className={[
-                          'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors',
+                          "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors",
                           active
-                            ? 'bg-white text-blue-900 shadow-2xs ring-1 ring-slate-200'
-                            : 'text-slate-600 hover:text-slate-900',
-                        ].join(' ')}
+                            ? "bg-surface text-accent-fg ring-1 ring-line"
+                            : "text-muted hover:text-ink",
+                        ].join(" ")}
                       >
-                        <Icon className="h-3.5 w-3.5" />
+                        <Icon aria-hidden="true" className="h-3.5 w-3.5" />
                         <span>{type}</span>
                       </button>
                     );
@@ -506,7 +570,7 @@ export function ClaimDetailPage() {
                 <div className="flex items-center gap-2">
                   <label
                     htmlFor="new-activity-date"
-                    className="text-xs font-medium text-slate-600"
+                    className="text-xs font-medium text-muted"
                   >
                     Date
                   </label>
@@ -515,7 +579,7 @@ export function ClaimDetailPage() {
                     type="date"
                     value={newDate}
                     onChange={(e) => setNewDate(e.target.value)}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 focus:outline-none"
+                    className=" border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink-soft focus:border-accent focus:ring-2 focus:ring-accent/20 focus:outline-none"
                   />
                 </div>
               </div>
@@ -533,13 +597,13 @@ export function ClaimDetailPage() {
                     if (composerError) setComposerError(null);
                   }}
                   placeholder={`Add details about this ${newType.toLowerCase()} (rep reference #, next steps, documents sent)…`}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 focus:outline-none"
+                  className="w-full border border-line-strong bg-surface px-3.5 py-2.5 text-sm text-ink placeholder:text-dim focus:border-accent focus:ring-2 focus:ring-accent/20 focus:outline-none"
                 />
               </div>
 
               {composerError && (
-                <div className="flex items-center gap-2 text-xs font-medium text-rose-700">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
+                <div className="flex items-center gap-2 text-xs font-medium text-critical">
+                  <OctagonAlert aria-hidden="true" className="h-4 w-4 shrink-0" />
                   <span>{composerError}</span>
                 </div>
               )}
@@ -548,10 +612,10 @@ export function ClaimDetailPage() {
                 <button
                   type="submit"
                   disabled={createActivityMutation.isPending}
-                  className="inline-flex items-center gap-2 rounded-lg bg-blue-900 px-4 py-2 text-sm font-semibold text-white shadow-2xs transition-colors hover:bg-blue-800 disabled:opacity-60"
+                  className="inline-flex items-center gap-2 bg-accent px-4 py-2 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-hover disabled:opacity-60"
                 >
                   {createActivityMutation.isPending && (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
                   )}
                   <span>Save {newType}</span>
                 </button>
@@ -560,20 +624,21 @@ export function ClaimDetailPage() {
           </section>
 
           {/* Activity Timeline */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+          <section className=" border border-line bg-surface p-5 ">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-slate-900">
+              <h2 className="text-base font-semibold text-ink">
                 Activity Timeline
               </h2>
-              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 tabular-nums">
-                {claim.activities.length}{' '}
-                {claim.activities.length === 1 ? 'entry' : 'entries'}
+              <span className="rounded-full bg-lift px-2.5 py-0.5 text-xs font-semibold text-ink-soft tabular-nums">
+                {claim.activities.length}{" "}
+                {claim.activities.length === 1 ? "entry" : "entries"}
               </span>
             </div>
 
             {claim.activities.length === 0 ? (
-              <div className="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center text-sm text-slate-500">
-                No call logs or notes recorded on this claim yet. Use the form above to log your first touchpoint.
+              <div className="mt-4 border border-dashed border-line bg-lift/80 p-6 text-center text-sm text-dim">
+                No call logs or notes recorded on this claim yet. Use the form
+                above to log your first touchpoint.
               </div>
             ) : (
               <ol className="mt-4 space-y-3">
@@ -590,59 +655,58 @@ export function ClaimDetailPage() {
 
           {/* Status Audit History (if present) */}
           {claim.status_history.length > 0 && (
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-              <div className="flex items-center gap-2">
-                <History className="h-4 w-4 text-slate-500" />
-                <h2 className="text-sm font-semibold text-slate-900">
-                  Status Change History
-                </h2>
-              </div>
-              <ul className="mt-3 divide-y divide-slate-100 text-xs">
+            <CollapseSection
+              id="claim-status-history"
+              title="Status Change History"
+              defaultOpen={claim.status_history.length > 1 || claim.status_history[0]?.changed_by !== "CSV Import"}
+              className="border border-line bg-surface p-5"
+            >
+              <ul className="mt-3 divide-y divide-line text-xs">
                 {claim.status_history.map((entry) => (
                   <li
                     key={entry.id}
                     className="flex flex-wrap items-start justify-between gap-2 py-2.5"
                   >
                     <div>
-                      <span className="font-semibold text-slate-800">
-                        {entry.from_status ? `${entry.from_status} → ` : ''}
+                      <span className="font-semibold text-ink-soft">
+                        {entry.from_status ? `${entry.from_status} → ` : ""}
                         {entry.to_status}
                       </span>
                       {entry.reason && (
-                        <p className="mt-0.5 text-slate-600">
+                        <p className="mt-0.5 text-muted">
                           Reason: {entry.reason}
                         </p>
                       )}
                     </div>
-                    <div className="text-right text-slate-500">
+                    <div className="text-right text-dim">
                       <div>{entry.changed_by}</div>
                       <div>{formatDateTime(entry.changed_at)}</div>
                     </div>
                   </li>
                 ))}
               </ul>
-            </section>
+            </CollapseSection>
           )}
         </div>
 
         {/* Right Sidebar: Payments Ledger + AI Summary */}
         <aside className="space-y-6 lg:col-span-4">
           {/* Payments Ledger */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+          <section className=" border border-line bg-surface p-5 ">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <CreditCard className="h-4 w-4 text-emerald-700" />
-                <h2 className="text-base font-semibold text-slate-900">
+                <ReceiptText aria-hidden="true" className="h-4 w-4 text-ok" />
+                <h2 className="text-base font-semibold text-ink">
                   Payments Ledger
                 </h2>
               </div>
-              <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800">
+              <span className="rounded-full bg-ok-soft px-2 py-0.5 text-xs font-semibold text-ok">
                 Matched Only
               </span>
             </div>
 
             {claim.payments.length === 0 ? (
-              <div className="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-4 text-center text-xs text-slate-500">
+              <div className="mt-4 border border-dashed border-line bg-lift/80 p-4 text-center text-xs text-dim">
                 No verified payments matched to this claim yet.
               </div>
             ) : (
@@ -650,27 +714,27 @@ export function ClaimDetailPage() {
                 {claim.payments.map((pmt) => (
                   <div
                     key={pmt.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/80 px-3.5 py-2.5"
+                    className="flex items-center justify-between gap-3 border border-line bg-canvas/80 px-3.5 py-2.5"
                   >
                     <div>
-                      <div className="font-mono text-xs font-semibold text-slate-800">
+                      <div className="font-mono text-xs font-semibold text-ink-soft">
                         {pmt.reference}
                       </div>
-                      <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
-                        <Calendar className="h-3 w-3" />
+                      <div className="mt-0.5 flex items-center gap-1 text-[11px] text-dim">
+                        <Calendar aria-hidden="true" className="h-3.5 w-3.5" />
                         <span>{formatDate(pmt.payment_date)}</span>
                       </div>
                     </div>
-                    <div className="text-sm font-bold tabular-nums text-emerald-700">
+                    <div className="text-sm font-bold tabular-nums text-ok">
                       {formatUsd(pmt.amount_cents)}
                     </div>
                   </div>
                 ))}
-                <div className="flex items-center justify-between border-t border-slate-200 pt-3 text-sm">
-                  <span className="font-semibold text-slate-700">
+                <div className="flex items-center justify-between border-t border-line pt-3 text-sm">
+                  <span className="font-semibold text-ink-soft">
                     Total Verified Paid
                   </span>
-                  <span className="font-bold tabular-nums text-emerald-700">
+                  <span className="font-bold tabular-nums text-ok">
                     {formatUsd(claim.paid_amount_cents)}
                   </span>
                 </div>
@@ -679,55 +743,45 @@ export function ClaimDetailPage() {
           </section>
 
           {/* AI Claim Summary Card */}
-          <section className="rounded-2xl border border-blue-200 bg-gradient-to-b from-blue-50/60 to-white p-5 shadow-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-blue-700" />
-                <h2 className="text-base font-semibold text-slate-900">
-                  AI Claim Summary
-                </h2>
-              </div>
-              <span className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-blue-900 ring-1 ring-inset ring-blue-200">
-                <Shield className="h-3 w-3 text-blue-700" />
-                <span>PHI redacted · Read-only</span>
-              </span>
-            </div>
-
-            <p className="mt-2 text-xs leading-relaxed text-slate-600">
-              Generate a concise brief from claim facts and call notes. Patient identifiers are stripped before analysis and AI never modifies claim data.
+          <CollapseSection
+            id="claim-ai-summary"
+            defaultOpen
+            title={
+              <>
+                <FileText aria-hidden="true" className="h-4 w-4 text-accent-fg" />
+                AI Claim Summary
+                <span className="inline-flex items-center gap-1 rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-accent-fg ring-1 ring-inset ring-accent/30">
+                  <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />
+                  PHI redacted / Read-only
+                </span>
+              </>
+            }
+            openOn={aiSummary}
+            className="border border-line bg-surface p-5"
+          >
+            <p className="mt-2 text-xs leading-relaxed text-muted">
+              Get a quick recap of this claim and suggested next steps. Status,
+              verified payments, and remaining owed come from the claim record
+              and stay available if AI is down.
             </p>
 
-            <button
-              type="button"
-              onClick={() => aiSummaryMutation.mutate()}
-              disabled={aiSummaryMutation.isPending}
-              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-blue-900 px-4 py-2 text-sm font-semibold text-white shadow-2xs transition-colors hover:bg-blue-800 disabled:opacity-60"
-            >
-              {aiSummaryMutation.isPending ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Generating Summary…</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-4 w-4" />
-                  <span>
-                    {aiSummary ? 'Regenerate Summary' : 'Generate Summary'}
-                  </span>
-                </>
-              )}
-            </button>
+            <LocalAiGenerate
+              label={aiSummary ? "Regenerate Summary" : "Generate Summary"}
+              pending={aiSummaryMutation.isPending}
+              onGenerate={aiSummaryMutation.mutate}
+              className="mt-4 inline-flex w-full items-center justify-center gap-2 bg-accent px-4 py-2 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-hover disabled:opacity-60"
+            />
 
             {aiError && (
               <div
                 role="alert"
-                className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900"
+                className="mt-4 border border-warn/30 bg-warn-soft p-3.5 text-xs text-warn"
               >
                 <div className="flex items-start gap-2">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-warn" />
                   <div>
                     <div className="font-semibold">AI Summary Unavailable</div>
-                    <p className="mt-0.5 leading-relaxed text-amber-800">
+                    <p className="mt-0.5 leading-relaxed text-warn">
                       {aiError}
                     </p>
                   </div>
@@ -736,16 +790,16 @@ export function ClaimDetailPage() {
             )}
 
             {aiSummary && !aiSummaryMutation.isPending && (
-              <div className="mt-4 space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-700">
-                <div className="rounded-lg border border-emerald-100 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900">
+              <div className="mt-4 space-y-3 border border-line bg-surface p-4 text-sm text-ink-soft">
+                <div className=" border border-ok/30 bg-ok-soft/70 px-3 py-2 text-xs text-ok">
                   <div className="font-semibold uppercase tracking-wide">
-                    Ledger (not the model)
+                    Verified claim record
                   </div>
                   <p className="mt-1">
                     Status <strong>{claim.status}</strong>
-                    {' · '}
+                    {" · "}
                     verified paid {formatUsd(claim.paid_amount_cents)}
-                    {' · '}
+                    {" · "}
                     remaining {formatUsd(claim.remaining_owed_cents)}
                   </p>
                 </div>
@@ -757,10 +811,10 @@ export function ClaimDetailPage() {
 
                 {aiSummary.bullets.length > 0 && (
                   <div>
-                    <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-dim">
                       Key Takeaways
                     </div>
-                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs leading-relaxed text-slate-700">
+                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs leading-relaxed text-ink-soft">
                       {aiSummary.bullets.map((bullet, idx) => (
                         <li key={idx}>{bullet}</li>
                       ))}
@@ -770,10 +824,10 @@ export function ClaimDetailPage() {
 
                 {aiSummary.next_steps.length > 0 && (
                   <div>
-                    <div className="text-xs font-semibold uppercase tracking-wide text-blue-800">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-accent-fg">
                       Suggested Next Steps
                     </div>
-                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs leading-relaxed text-slate-700">
+                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs leading-relaxed text-ink-soft">
                       {aiSummary.next_steps.map((step, idx) => (
                         <li key={idx}>{step}</li>
                       ))}
@@ -781,28 +835,27 @@ export function ClaimDetailPage() {
                   </div>
                 )}
 
-                {(aiSummary.model || aiSummary.generated_at) && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-slate-400">
-                    {aiSummary.model && <span>Model: {aiSummary.model}</span>}
-                    {aiSummary.generated_at && (
-                      <span>{formatDateTime(aiSummary.generated_at)}</span>
-                    )}
+                {aiSummary.generated_at && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-[11px] text-dim">
+                    <span>
+                      Generated {formatDateTime(aiSummary.generated_at)}
+                    </span>
                   </div>
                 )}
               </div>
             )}
-          </section>
+          </CollapseSection>
         </aside>
       </div>
 
       {/* Required Reopen Reason Modal */}
       <ReopenReasonModal
         open={Boolean(pendingReopenStatus)}
-        targetStatus={pendingReopenStatus ?? ''}
+        targetStatus={pendingReopenStatus ?? ""}
         isSubmitting={statusMutation.isPending}
         serverError={statusError}
         requireZeroCashAck={
-          pendingReopenStatus === 'Paid' && claim.paid_amount_cents === 0
+          pendingReopenStatus === "Paid" && claim.paid_amount_cents === 0
         }
         onCancel={() => {
           setPendingReopenStatus(null);
@@ -810,6 +863,53 @@ export function ClaimDetailPage() {
         }}
         onConfirm={handleConfirmReopen}
       />
+    </div>
+  );
+}
+
+/** Date of Service + Denial Date; bracketed together when their order is flagged. */
+function ServiceDenialDates({
+  claim,
+  flags,
+}: {
+  claim: ClaimDetail;
+  flags: DataQualityFlag[];
+}) {
+  const service = (
+    <span className="block">
+      <span className="block font-medium text-dim">Date of Service</span>
+      <span className="mt-0.5 block font-semibold text-ink">
+        {formatDate(claim.date_of_service)}
+      </span>
+    </span>
+  );
+  const denial = (
+    <span className="block">
+      <span className="block font-medium text-dim">Denial Date</span>
+      <span className="mt-0.5 block font-semibold text-ink">
+        {formatDate(claim.denial_date)}
+      </span>
+    </span>
+  );
+
+  if (flags.length === 0) {
+    return (
+      <>
+        <div>{service}</div>
+        <div>{denial}</div>
+      </>
+    );
+  }
+
+  return (
+    <div className="-mt-1 -ml-2 sm:col-span-2">
+      <FieldStamp
+        flags={flags}
+        className="grid w-full grid-cols-[1fr_1fr_auto] items-start gap-x-3"
+      >
+        {service}
+        {denial}
+      </FieldStamp>
     </div>
   );
 }
@@ -827,7 +927,7 @@ function ActivityTimelineItem({
   const [editType, setEditType] = useState<ActivityType>(activity.type);
   const [editDate, setEditDate] = useState(activity.activity_date.slice(0, 10));
   const [editNote, setEditNote] = useState(activity.note);
-  const [editReason, setEditReason] = useState('');
+  const [editReason, setEditReason] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
 
   const editMutation = useMutation({
@@ -840,13 +940,13 @@ function ActivityTimelineItem({
       }),
     onSuccess: () => {
       setIsEditing(false);
-      setEditReason('');
+      setEditReason("");
       setEditError(null);
-      void queryClient.invalidateQueries({ queryKey: ['claim', claimId] });
+      void queryClient.invalidateQueries({ queryKey: ["claim", claimId] });
     },
     onError: (err) => {
       setEditError(
-        err instanceof ApiError ? err.detail : 'Failed to save changes.'
+        err instanceof ApiError ? err.detail : "Failed to save changes.",
       );
     },
   });
@@ -855,7 +955,7 @@ function ActivityTimelineItem({
     setEditType(activity.type);
     setEditDate(activity.activity_date.slice(0, 10));
     setEditNote(activity.note);
-    setEditReason('');
+    setEditReason("");
     setEditError(null);
     setIsEditing(true);
   }
@@ -863,7 +963,7 @@ function ActivityTimelineItem({
   function handleSaveEdit(e: FormEvent) {
     e.preventDefault();
     if (!editNote.trim()) {
-      setEditError('Activity note cannot be empty.');
+      setEditError("Activity note cannot be empty.");
       return;
     }
     editMutation.mutate();
@@ -873,24 +973,24 @@ function ActivityTimelineItem({
   const Icon = meta.icon;
 
   return (
-    <li className="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+    <li className=" border border-line bg-canvas/50 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <span
             className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${meta.badgeClass}`}
           >
-            <Icon className="h-3 w-3" />
+            <Icon aria-hidden="true" className="h-3.5 w-3.5" />
             <span>{activity.type}</span>
           </span>
-          <span className="text-xs font-semibold text-slate-800">
+          <span className="text-xs font-semibold text-ink-soft">
             {activity.author_name}
           </span>
-          <span className="text-xs text-slate-400">·</span>
-          <span className="text-xs text-slate-500">
+          <span className="text-xs text-dim">·</span>
+          <span className="text-xs text-dim">
             {formatDate(activity.activity_date)}
           </span>
           {activity.revisions.length > 0 && (
-            <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-600">
+            <span className="rounded bg-lift px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted">
               Edited
             </span>
           )}
@@ -901,24 +1001,23 @@ function ActivityTimelineItem({
             <button
               type="button"
               onClick={() => setShowRevisions((prev) => !prev)}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-200/60 hover:text-slate-900"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-muted hover:bg-lift hover:text-ink"
             >
-              <History className="h-3.5 w-3.5" />
+              <History aria-hidden="true" className="h-3.5 w-3.5" />
               <span>History ({activity.revisions.length})</span>
-              {showRevisions ? (
-                <ChevronUp className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5" />
-              )}
+              <ChevronDown
+                aria-hidden="true"
+                className={`h-3.5 w-3.5 transition-transform duration-150 ${showRevisions ? "rotate-180" : ""}`}
+              />
             </button>
           )}
           {!isEditing && (
             <button
               type="button"
               onClick={startEdit}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink-soft hover:bg-lift"
             >
-              <Pencil className="h-3 w-3" />
+              <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
               <span>Edit</span>
             </button>
           )}
@@ -926,23 +1025,23 @@ function ActivityTimelineItem({
       </div>
 
       {!isEditing ? (
-        <p className="mt-2.5 text-sm leading-relaxed whitespace-pre-line text-slate-800">
+        <p className="mt-2.5 text-sm leading-relaxed whitespace-pre-line text-ink-soft">
           {activity.note}
         </p>
       ) : (
         <form
           onSubmit={handleSaveEdit}
-          className="mt-3 space-y-3 rounded-xl border border-blue-200 bg-white p-3.5"
+          className="mt-3 space-y-3 border border-accent/40 bg-surface p-3.5"
         >
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-medium text-slate-600">
+              <label className="block text-xs font-medium text-muted">
                 Type
               </label>
               <select
                 value={editType}
                 onChange={(e) => setEditType(e.target.value as ActivityType)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none"
+                className="mt-1 w-full border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-soft focus:border-accent focus:outline-none"
               >
                 {ACTIVITY_TYPES.map((t) => (
                   <option key={t} value={t}>
@@ -952,32 +1051,30 @@ function ActivityTimelineItem({
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600">
+              <label className="block text-xs font-medium text-muted">
                 Activity Date
               </label>
               <input
                 type="date"
                 value={editDate}
                 onChange={(e) => setEditDate(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
+                className="mt-1 w-full border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink-soft focus:border-accent focus:outline-none"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-600">
-              Note
-            </label>
+            <label className="block text-xs font-medium text-muted">Note</label>
             <textarea
               rows={3}
               value={editNote}
               onChange={(e) => setEditNote(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+              className="mt-1 w-full border border-line-strong bg-surface px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-600">
+            <label className="block text-xs font-medium text-muted">
               Reason for edit (optional, saved to revision history)
             </label>
             <input
@@ -985,12 +1082,12 @@ function ActivityTimelineItem({
               value={editReason}
               onChange={(e) => setEditReason(e.target.value)}
               placeholder="e.g., Added call reference number"
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+              className="mt-1 w-full border border-line-strong bg-surface px-3 py-1.5 text-xs text-ink placeholder:text-dim focus:border-accent focus:outline-none"
             />
           </div>
 
           {editError && (
-            <p className="text-xs font-medium text-rose-700">{editError}</p>
+            <p className="text-xs font-medium text-critical">{editError}</p>
           )}
 
           <div className="flex items-center justify-end gap-2">
@@ -998,17 +1095,17 @@ function ActivityTimelineItem({
               type="button"
               onClick={() => setIsEditing(false)}
               disabled={editMutation.isPending}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className=" border border-line-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink-soft hover:bg-lift"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={editMutation.isPending}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-60"
             >
               {editMutation.isPending && (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
               )}
               <span>Save Revision</span>
             </button>
@@ -1018,29 +1115,29 @@ function ActivityTimelineItem({
 
       {/* Revision History Disclosure */}
       {showRevisions && activity.revisions.length > 0 && (
-        <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3.5">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-            <FileText className="h-3.5 w-3.5 text-slate-500" />
+        <div className="mt-3 border border-line bg-surface p-3.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-ink-soft">
+            <FileDiff aria-hidden="true" className="h-3.5 w-3.5 text-dim" />
             <span>Revision History</span>
           </div>
-          <ol className="mt-2.5 space-y-2.5 border-l-2 border-slate-200 pl-3">
+          <ol className="mt-2.5 space-y-2.5 border-l-2 border-line pl-3">
             {activity.revisions.map((rev) => (
               <li key={rev.id} className="text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-dim">
                   <span>
-                    Edited by{' '}
-                    <strong className="font-semibold text-slate-700">
+                    Edited by{" "}
+                    <strong className="font-semibold text-ink-soft">
                       {rev.edited_by}
                     </strong>
-                    {rev.previous_type ? ` · Was ${rev.previous_type}` : ''}
+                    {rev.previous_type ? ` · Was ${rev.previous_type}` : ""}
                   </span>
                   <span>{formatDateTime(rev.edited_at)}</span>
                 </div>
-                <p className="mt-1 rounded bg-slate-50 px-2.5 py-1.5 text-slate-600 line-through decoration-slate-400">
+                <p className="mt-1 rounded bg-canvas px-2.5 py-1.5 text-muted line-through decoration-dim">
                   {rev.previous_note}
                 </p>
                 {rev.edit_reason && (
-                  <p className="mt-1 text-[11px] text-slate-500">
+                  <p className="mt-1 text-[11px] text-dim">
                     Edit reason: {rev.edit_reason}
                   </p>
                 )}

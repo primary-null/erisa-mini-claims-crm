@@ -1,0 +1,210 @@
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { api, ApiError } from "../lib/api";
+import { formatUsd } from "../lib/format";
+import type { AttachPaymentPayload, UnmatchedPayment } from "../types/api";
+
+async function searchClaims(q: string) {
+  const views = ["today", "exceptions", "closed", "expired"] as const;
+  const results = await Promise.all(views.map((view) => api.listClaims({ view, q })));
+  return [...new Map(results.flatMap((result) => result.items).map((claim) => [claim.id, claim])).values()];
+}
+
+export function AttachPaymentModal({
+  payment,
+  onClose,
+  onAttached,
+}: {
+  payment: UnmatchedPayment;
+  onClose: () => void;
+  onAttached: (claimId: number) => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [search, setSearch] = useState(payment.claim_number);
+  const [query, setQuery] = useState(search.trim());
+  const [selectedClaimId, setSelectedClaimId] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+  const currentSearch = search.trim();
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setQuery(currentSearch), 250);
+    return () => window.clearTimeout(timer);
+  }, [currentSearch]);
+
+  const claimsQuery = useQuery({
+    queryKey: ["claims", "attach-payment", query],
+    queryFn: () => searchClaims(query),
+    enabled: query.length > 0 && query === currentSearch,
+  });
+  const attachMutation = useMutation({
+    mutationFn: (payload: AttachPaymentPayload) =>
+      api.attachPayment(payment.id, payload),
+    onSuccess: (attached) => onAttached(attached.claim_id),
+  });
+  const claims = claimsQuery.data ?? [];
+  const isSearching = currentSearch !== query || claimsQuery.isPending;
+  const selectedClaim = claims.find((claim) => claim.id === selectedClaimId);
+  const claimId = selectedClaim ? Number(selectedClaim.id) : null;
+  const trimmedReason = reason.trim();
+  const canAttach =
+    claimId !== null &&
+    Number.isSafeInteger(claimId) &&
+    claimId > 0 &&
+    trimmedReason.length > 0 &&
+    !isSearching &&
+    !attachMutation.isPending;
+
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-labelledby="attach-payment-title"
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Escape") {
+          event.preventDefault();
+          onClose();
+        }
+      }}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      className="desk-dialog m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-xl overflow-y-auto border border-line bg-surface p-5 text-ink shadow-xl backdrop:bg-canvas/80"
+    >
+      <h2 id="attach-payment-title" className="text-lg font-semibold">
+        Attach payment
+      </h2>
+      <dl className="my-4 grid grid-cols-2 gap-3 border-y border-line py-3 text-sm sm:grid-cols-4">
+        <div>
+          <dt className="text-muted">Reference</dt>
+          <dd className="break-all">{payment.reference}</dd>
+        </div>
+        <div>
+          <dt className="text-muted">Hospital ID</dt>
+          <dd>{payment.account_id}</dd>
+        </div>
+        <div>
+          <dt className="text-muted">Claim #</dt>
+          <dd>{payment.claim_number}</dd>
+        </div>
+        <div>
+          <dt className="text-muted">Amount</dt>
+          <dd>{formatUsd(payment.amount_cents)}</dd>
+        </div>
+      </dl>
+      <p className="mb-4 text-sm text-muted">
+        This remittance may not match the claim's hospital. That is allowed.
+        Pick the claim that should receive the cash.
+      </p>
+      <form
+        className="space-y-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (canAttach && claimId !== null) {
+            attachMutation.mutate({ claim_id: claimId, reason: trimmedReason });
+          }
+        }}
+      >
+        <fieldset disabled={attachMutation.isPending} className="min-w-0 space-y-2">
+          <legend className="sr-only">Select a claim</legend>
+          <label htmlFor="attach-claim-search" className="block text-sm font-medium">
+            Search claims
+          </label>
+          <input
+            id="attach-claim-search"
+            type="search"
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setSelectedClaimId(null);
+            }}
+            className="w-full border border-line-strong bg-canvas px-3 py-2 text-sm focus-visible:outline-accent"
+          />
+          {!currentSearch ? (
+            <p className="text-sm text-muted">Enter a claim number to search.</p>
+          ) : isSearching ? (
+            <p role="status" className="text-sm text-muted">Searching claims…</p>
+          ) : claimsQuery.isError ? (
+            <p role="alert" className="text-sm text-critical">
+              Could not search claims.{" "}
+              <button
+                type="button"
+                className="underline"
+                onClick={() => void claimsQuery.refetch()}
+              >
+                Retry
+              </button>
+            </p>
+          ) : claims.length === 0 ? (
+            <p role="status" className="text-sm text-muted">No claims found.</p>
+          ) : (
+            <ul className="max-h-52 divide-y divide-line overflow-y-auto border border-line">
+              {claims.map((claim) => (
+                <li key={claim.id}>
+                  <label className="flex cursor-pointer items-start gap-3 px-3 py-2 text-sm hover:bg-lift has-checked:bg-accent-soft">
+                    <input
+                      type="radio"
+                      name="attach-claim"
+                      checked={selectedClaimId === claim.id}
+                      onChange={() => setSelectedClaimId(claim.id)}
+                      className="mt-1 accent-accent"
+                    />
+                    <span>
+                      <span className="block font-medium">
+                        {claim.hospital_name} ({claim.account_id}) · #{claim.claim_number}
+                      </span>
+                      <span className="block text-muted">
+                        {claim.status} · {formatUsd(claim.remaining_owed_cents)} remaining
+                      </span>
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          )}
+        </fieldset>
+        <label className="block text-sm font-medium">
+          Reason (required)
+          <textarea
+            required
+            rows={3}
+            maxLength={512}
+            value={reason}
+            disabled={attachMutation.isPending}
+            onChange={(event) => setReason(event.target.value)}
+            className="mt-1 block w-full border border-line-strong bg-canvas px-3 py-2 focus-visible:outline-accent"
+          />
+        </label>
+        {attachMutation.isError && (
+          <p role="alert" className="text-sm text-critical">
+            {attachMutation.error instanceof ApiError
+              ? attachMutation.error.detail
+              : "Could not attach the payment. Try again."}
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="border border-line-strong px-3 py-2 text-sm hover:bg-lift"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={!canAttach}
+            className="bg-accent px-3 py-2 text-sm font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-50"
+          >
+            {attachMutation.isPending ? "Attaching…" : "Attach payment"}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}

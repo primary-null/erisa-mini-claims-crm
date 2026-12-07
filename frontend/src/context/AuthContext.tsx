@@ -6,16 +6,23 @@ import {
   useMemo,
   useState,
   type ReactNode,
-} from 'react';
-import { useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '../lib/api';
-import type { User } from '../types/api';
+} from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { AutoPrimeSession } from "../components/AutoPrimeSession";
+import { api, ApiError } from "../lib/api";
+import { clearLastActivity, writeLastActivity } from "../lib/idleSession";
+import type { User } from "../types/api";
 
 interface AuthContextValue {
   user: User | null;
   isLoading: boolean;
   serverError: string | null;
   login: (email: string, password: string) => Promise<User>;
+  register: (payload: {
+    email: string;
+    password: string;
+    full_name: string;
+  }) => Promise<User>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<void>;
 }
@@ -52,18 +59,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(
     async (email: string, password: string) => {
       const signedIn = await api.login(email, password);
+      writeLastActivity(Date.now());
       setUser(signedIn);
       setServerError(null);
       queryClient.clear();
       return signedIn;
     },
-    [queryClient]
+    [queryClient],
+  );
+
+  const register = useCallback(
+    async (payload: { email: string; password: string; full_name: string }) => {
+      const signedIn = await api.register(payload);
+      writeLastActivity(Date.now());
+      setUser(signedIn);
+      setServerError(null);
+      queryClient.clear();
+      return signedIn;
+    },
+    [queryClient],
   );
 
   const logout = useCallback(async () => {
     try {
       await api.logout();
     } finally {
+      clearLastActivity();
       setUser(null);
       queryClient.clear();
     }
@@ -75,19 +96,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isLoading,
       serverError,
       login,
+      register,
       logout,
       refreshSession,
     }),
-    [user, isLoading, serverError, login, logout, refreshSession]
+    [user, isLoading, serverError, login, register, logout, refreshSession],
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      {children}
+      <AutoPrimeSession sessionKey={user?.id ?? null} />
+    </AuthContext.Provider>
+  );
 }
 
 export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
   if (!ctx) {
-    throw new Error('useAuth must be used inside AuthProvider');
+    throw new Error("useAuth must be used inside AuthProvider");
   }
   return ctx;
 }

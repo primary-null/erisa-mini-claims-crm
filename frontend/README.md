@@ -15,7 +15,11 @@ npm install
 npm run dev
 ```
 
-Vite proxies `/api` and `/health` to `http://127.0.0.1:8000` (override with `VITE_API_BASE_URL` if needed). Authentication uses HttpOnly cookies (`credentials: "include"`), never `localStorage`.
+Open `http://localhost:5173`. Vite proxies `/api` and `/health` to `http://127.0.0.1:8000` (override with `VITE_API_BASE_URL` if needed). Authentication uses HttpOnly cookies (`credentials: "include"`), never `localStorage`.
+
+```bash
+npm test
+```
 
 ## Build & Type Check
 

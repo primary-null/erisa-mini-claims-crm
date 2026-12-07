@@ -1,32 +1,34 @@
-import { AlertCircle, AlertTriangle, Info } from 'lucide-react';
-import type { DataQualityFlag } from '../types/api';
+import type { DataQualityFlag } from "../types/api";
+import { useHoverMetric } from "./HoverMetric";
 
 interface FlagBadgeProps {
   flag: DataQualityFlag;
 }
 
+/**
+ * Fallback for flags that have no field on screen to sit on. Drawn as an
+ * unfilled stamp with a top-left corner bracket, never a rounded chip.
+ */
 export function FlagBadge({ flag }: FlagBadgeProps) {
-  const styles =
-    flag.severity === 'error'
-      ? 'bg-rose-50 text-rose-800 ring-rose-200'
-      : flag.severity === 'info'
-        ? 'bg-sky-50 text-sky-800 ring-sky-200'
-        : 'bg-amber-50 text-amber-800 ring-amber-200';
-
-  const Icon =
-    flag.severity === 'error'
-      ? AlertCircle
-      : flag.severity === 'info'
-        ? Info
-        : AlertTriangle;
+  const message = flag.message === flag.label ? null : flag.message;
+  const hover = useHoverMetric(message);
+  const tone =
+    flag.severity === "error"
+      ? "tone-critical"
+      : flag.severity === "info"
+        ? "tone-hold"
+        : "tone-warn";
 
   return (
     <span
-      title={flag.message ?? flag.label}
-      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${styles}`}
+      {...hover.trigger}
+      {...hover.description}
+      tabIndex={message ? 0 : undefined}
+      data-flag={flag.code}
+      className={`stamp stamp-plain bracket bracket-tl ${tone}`}
     >
-      <Icon className="h-3 w-3 shrink-0" />
-      <span>{flag.label}</span>
+      {flag.label}
+      {hover.popover}
     </span>
   );
 }

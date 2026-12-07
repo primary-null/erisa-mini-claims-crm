@@ -1,55 +1,65 @@
-import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
-import { Link } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRef, useState, type ChangeEvent, type DragEvent } from "react";
+import { AttachPaymentModal } from "../components/AttachPaymentModal";
+import { CollapseSection } from "../components/CollapseSection";
+import { Link } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AlertCircle,
   AlertTriangle,
   ArrowRight,
+  Check,
   CheckCircle2,
   FileSpreadsheet,
+  FileUp,
   FolderInput,
   Loader2,
+  OctagonAlert,
   ShieldAlert,
-  Trash2,
-  Upload,
-} from 'lucide-react';
-import { api, ApiError } from '../lib/api';
-import { formatDate, formatUsd } from '../lib/format';
-import type { ImportEntityCounts, ImportResultResponse } from '../types/api';
+  X,
+} from "lucide-react";
+import { api, ApiError } from "../lib/api";
+import { formatDate, formatDateTime, formatUsd } from "../lib/format";
+import type {
+  DashboardRecoveryResponse,
+  ImportEntityCounts,
+  ImportResultResponse,
+  UnmatchedPayment,
+} from "../types/api";
 
 const EXPECTED_FILES = [
   {
-    key: 'accounts',
-    filename: 'accounts.csv',
+    key: "accounts",
+    filename: "accounts.csv",
     step: 1,
-    description: 'Hospital accounts & locations',
+    description: "Hospital accounts & locations",
   },
   {
-    key: 'claims',
-    filename: 'claims.csv',
+    key: "claims",
+    filename: "claims.csv",
     step: 2,
-    description: 'Denied claims, billed/expected amounts & dates',
+    description: "Denied claims, billed/expected amounts & dates",
   },
   {
-    key: 'payments',
-    filename: 'payments.csv',
+    key: "payments",
+    filename: "payments.csv",
     step: 3,
-    description: 'Verified payments (auto-linked by hospital + claim #)',
+    description: "Verified payments (auto-linked by hospital + claim #)",
   },
   {
-    key: 'activities',
-    filename: 'activities.csv',
+    key: "activities",
+    filename: "activities.csv",
     step: 4,
-    description: 'Historical calls, emails, chats & notes',
+    description: "Historical calls, emails, chats & notes",
   },
 ];
 
+const QUARANTINE_QUERY_KEY = ["dashboard", "quarantine"] as const;
+
 function classifyFileName(name: string): string | null {
   const lower = name.toLowerCase();
-  if (lower.includes('account')) return 'accounts';
-  if (lower.includes('claim')) return 'claims';
-  if (lower.includes('payment')) return 'payments';
-  if (lower.includes('activit')) return 'activities';
+  if (lower.includes("account")) return "accounts";
+  if (lower.includes("claim")) return "claims";
+  if (lower.includes("payment")) return "payments";
+  if (lower.includes("activit")) return "activities";
   return null;
 }
 
@@ -60,9 +70,17 @@ export function ImportPage() {
   const [isDragging, setIsDragging] = useState(false);
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [result, setResult] = useState<ImportResultResponse | null>(null);
+  const [paymentToAttach, setPaymentToAttach] = useState<UnmatchedPayment | null>(null);
+
+  const batchesQuery = useQuery({
+    queryKey: ["import-batches"],
+    queryFn: api.listImportBatches,
+  });
+  const latestBatch = batchesQuery.data?.[0];
+  const displayedResult = result ?? latestBatch;
 
   const quarantineQuery = useQuery({
-    queryKey: ['dashboard', 'quarantine'],
+    queryKey: QUARANTINE_QUERY_KEY,
     queryFn: () => api.getDashboardRecovery(),
   });
 
@@ -72,9 +90,10 @@ export function ImportPage() {
       setResult(res);
       setSelectionError(null);
       setSelectedFiles([]);
-      void queryClient.invalidateQueries({ queryKey: ['claims'] });
-      void queryClient.invalidateQueries({ queryKey: ['claims-overview'] });
-      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ["claims"] });
+      void queryClient.invalidateQueries({ queryKey: ["claims-overview"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      void queryClient.invalidateQueries({ queryKey: ["import-batches"] });
     },
   });
 
@@ -83,23 +102,42 @@ export function ImportPage() {
     onSuccess: (res) => {
       setResult(res);
       setSelectionError(null);
-      void queryClient.invalidateQueries({ queryKey: ['claims'] });
-      void queryClient.invalidateQueries({ queryKey: ['claims-overview'] });
-      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ["claims"] });
+      void queryClient.invalidateQueries({ queryKey: ["claims-overview"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      void queryClient.invalidateQueries({ queryKey: ["import-batches"] });
     },
   });
 
-  const quarantinedPayments =
-    result && result.unmatched_payments.length > 0
-      ? result.unmatched_payments
-      : (quarantineQuery.data?.unmatched_payments ?? []);
+  const quarantinedPayments = quarantineQuery.data?.unmatched_payments ?? [];
+
+  function handlePaymentAttached(paymentId: string, claimId: number) {
+    const removePayment = (payments: UnmatchedPayment[]) =>
+      payments.filter((payment) => payment.id !== paymentId);
+    setPaymentToAttach((current) => current?.id === paymentId ? null : current);
+    setResult((current) => current && {
+      ...current,
+      unmatched_payments: removePayment(current.unmatched_payments),
+    });
+    queryClient.setQueryData<DashboardRecoveryResponse>(QUARANTINE_QUERY_KEY, (current) =>
+      current && {
+        ...current,
+        unmatched_payments: removePayment(current.unmatched_payments),
+      },
+    );
+    // Prefix invalidation includes the live quarantine query.
+    void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    void queryClient.invalidateQueries({ queryKey: ["claims"] });
+    void queryClient.invalidateQueries({ queryKey: ["claim", String(claimId)] });
+    void queryClient.invalidateQueries({ queryKey: ["import-batches"] });
+  }
 
   function addFiles(incoming: FileList | File[]) {
     setSelectionError(null);
     const list = Array.from(incoming);
-    const csvOnly = list.filter((f) => f.name.toLowerCase().endsWith('.csv'));
+    const csvOnly = list.filter((f) => f.name.toLowerCase().endsWith(".csv"));
     if (csvOnly.length !== list.length) {
-      setSelectionError('Only .csv files can be imported.');
+      setSelectionError("Only .csv files can be imported.");
     }
 
     setSelectedFiles((prev) => {
@@ -109,7 +147,7 @@ export function ImportPage() {
       const merged = Array.from(byName.values());
       if (merged.length > 4) {
         setSelectionError(
-          'You can upload up to 4 CSV files at once (accounts, claims, payments, activities).'
+          "You can upload up to 4 CSV files at once (accounts, claims, payments, activities).",
         );
         return merged.slice(0, 4);
       }
@@ -120,7 +158,7 @@ export function ImportPage() {
   function handleFileInputChange(e: ChangeEvent<HTMLInputElement>) {
     if (e.target.files && e.target.files.length > 0) {
       addFiles(e.target.files);
-      e.target.value = '';
+      e.target.value = "";
     }
   }
 
@@ -139,7 +177,7 @@ export function ImportPage() {
 
   function handleRunImport() {
     if (selectedFiles.length === 0) {
-      setSelectionError('Select 1 to 4 CSV files to import.');
+      setSelectionError("Select 1 to 4 CSV files to import.");
       return;
     }
     uploadMutation.mutate(selectedFiles);
@@ -150,38 +188,42 @@ export function ImportPage() {
     (uploadMutation.isError
       ? uploadMutation.error instanceof ApiError
         ? uploadMutation.error.detail
-        : 'Import failed. Check the CSV files and try again.'
+        : "Import failed. Check the CSV files and try again."
       : dirMutation.isError
         ? dirMutation.error instanceof ApiError
           ? dirMutation.error.detail
-          : 'Could not import the local sample data folder.'
+          : "Could not import the local sample data folder."
         : null);
 
+  const filenameCategories = selectedFiles.map((file) =>
+    classifyFileName(file.name),
+  );
+  const hasDuplicateCategory = EXPECTED_FILES.some(
+    ({ key }) =>
+      filenameCategories.filter((category) => category === key).length > 1,
+  );
   const isBusy = uploadMutation.isPending || dirMutation.isPending;
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+          <p className="kicker">Intake</p>
+          <h1 className="text-xl font-semibold tracking-tight text-ink">
             Import Data
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Upload 1 to 4 CSV exports. Files are processed in safe dependency order (accounts → claims → payments → activities) and unmatched payments are quarantined for review.
-          </p>
         </div>
 
         <button
           type="button"
           onClick={() => dirMutation.mutate()}
           disabled={isBusy}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 disabled:opacity-60"
+          className="inline-flex items-center gap-2 border border-line-strong bg-surface px-3.5 py-2 text-sm font-medium text-ink-soft transition-colors hover:bg-lift disabled:opacity-60"
         >
           {dirMutation.isPending ? (
-            <Loader2 className="h-4 w-4 animate-spin text-blue-800" />
+            <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin text-accent-fg" />
           ) : (
-            <FolderInput className="h-4 w-4 text-slate-500" />
+            <FolderInput aria-hidden="true" className="h-4 w-4 text-dim" />
           )}
           <span>Import Sample data/ Folder</span>
         </button>
@@ -189,7 +231,7 @@ export function ImportPage() {
 
       {/* Upload Workspace */}
       <div className="grid gap-6 lg:grid-cols-12">
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs lg:col-span-7">
+        <section className=" border border-line bg-surface p-6 lg:col-span-7">
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -201,17 +243,17 @@ export function ImportPage() {
             role="button"
             tabIndex={0}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
+              if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
                 fileInputRef.current?.click();
               }
             }}
             className={[
-              'flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-10 text-center transition-colors',
+              "flex cursor-pointer flex-col items-center justify-center border-2 border-dashed px-6 py-10 text-center transition-colors",
               isDragging
-                ? 'border-blue-600 bg-blue-50/70'
-                : 'border-slate-300 bg-slate-50/70 hover:border-blue-400 hover:bg-blue-50/30',
-            ].join(' ')}
+                ? "border-accent bg-accent-soft/70"
+                : "border-line-strong bg-lift/80 hover:border-accent hover:bg-accent-soft/30",
+            ].join(" ")}
           >
             <input
               ref={fileInputRef}
@@ -221,27 +263,38 @@ export function ImportPage() {
               onChange={handleFileInputChange}
               className="hidden"
             />
-            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-blue-100 text-blue-900">
-              <Upload className="h-6 w-6" />
+            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-accent-soft text-accent-fg">
+              <FileUp aria-hidden="true" className="h-6 w-6" />
             </div>
-            <p className="mt-3 text-sm font-semibold text-slate-900">
+            <p className="mt-3 text-sm font-semibold text-ink">
               Drop 1–4 CSV files here, or click to browse
             </p>
-            <p className="mt-1 text-xs text-slate-500">
-              Accepts <span className="font-mono">accounts.csv</span>,{' '}
-              <span className="font-mono">claims.csv</span>,{' '}
-              <span className="font-mono">payments.csv</span>, and{' '}
-              <span className="font-mono">activities.csv</span>
+            <p className="mt-1 text-xs text-dim">
+              If a file has an unfamiliar name, the server uses its columns to
+              identify the file type.
             </p>
           </div>
 
           {activeError && (
             <div
               role="alert"
-              className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+              className="mt-4 flex items-start gap-2.5 border border-critical/30 bg-critical-soft px-4 py-3 text-sm text-critical"
             >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <OctagonAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-critical" />
               <span>{activeError}</span>
+            </div>
+          )}
+
+          {hasDuplicateCategory && (
+            <div
+              role="status"
+              className="mt-4 flex items-start gap-2.5 border border-warn/30 bg-warn-soft px-4 py-3 text-sm text-warn"
+            >
+              <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                Some filenames suggest the same file type. You can still import
+                them and the server will check.
+              </span>
             </div>
           )}
 
@@ -249,19 +302,19 @@ export function ImportPage() {
           {selectedFiles.length > 0 && (
             <div className="mt-5 space-y-2">
               <div className="flex items-center justify-between">
-                <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-dim">
                   Queued Files ({selectedFiles.length}/4)
                 </h2>
                 <button
                   type="button"
                   onClick={() => setSelectedFiles([])}
                   disabled={isBusy}
-                  className="text-xs font-medium text-slate-500 hover:text-rose-700"
+                  className="text-xs font-medium text-dim hover:text-critical"
                 >
                   Clear all
                 </button>
               </div>
-              <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+              <ul className="divide-y divide-line border border-line bg-surface">
                 {selectedFiles.map((file) => {
                   const category = classifyFileName(file.name);
                   return (
@@ -270,14 +323,16 @@ export function ImportPage() {
                       className="flex items-center justify-between gap-3 px-3.5 py-2.5"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-700" />
+                        <FileSpreadsheet aria-hidden="true" className="h-4 w-4 shrink-0 text-ok" />
                         <div className="min-w-0">
-                          <div className="truncate text-sm font-medium text-slate-900">
+                          <div className="truncate text-sm font-medium text-ink">
                             {file.name}
                           </div>
-                          <div className="text-xs text-slate-500">
+                          <div className="text-xs text-dim">
                             {(file.size / 1024).toFixed(1)} KB
-                            {category ? ` · Detected as ${category}` : ' · Filename matched by server'}
+                            {category
+                              ? ` · Filename suggests ${category}`
+                              : " · Type checked during import"}
                           </div>
                         </div>
                       </div>
@@ -286,9 +341,9 @@ export function ImportPage() {
                         onClick={() => removeFile(file.name)}
                         disabled={isBusy}
                         aria-label={`Remove ${file.name}`}
-                        className="rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-700"
+                        className="rounded-md p-1.5 text-dim hover:bg-critical-soft hover:text-critical"
                       >
-                        <Trash2 className="h-4 w-4" />
+                        <X aria-hidden="true" className="h-4 w-4" />
                       </button>
                     </li>
                   );
@@ -298,28 +353,29 @@ export function ImportPage() {
           )}
 
           <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-            <span className="text-xs text-slate-500">
-              Re-importing existing claim numbers or payment references safely deduplicates records.
+            <span className="text-xs text-dim">
+              Re-importing existing claim numbers or payment references safely
+              deduplicates records.
             </span>
             <button
               type="button"
               onClick={handleRunImport}
               disabled={isBusy || selectedFiles.length === 0}
-              className="inline-flex items-center gap-2 rounded-lg bg-blue-900 px-5 py-2.5 text-sm font-semibold text-white shadow-2xs transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex items-center gap-2 bg-accent px-5 py-2.5 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
             >
               {uploadMutation.isPending ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
                   <span>Importing CSVs…</span>
                 </>
               ) : (
                 <>
-                  <Upload className="h-4 w-4" />
+                  <FileUp aria-hidden="true" className="h-4 w-4" />
                   <span>
-                    Import{' '}
+                    Import{" "}
                     {selectedFiles.length > 0
-                      ? `${selectedFiles.length} ${selectedFiles.length === 1 ? 'File' : 'Files'}`
-                      : 'CSV Files'}
+                      ? `${selectedFiles.length} ${selectedFiles.length === 1 ? "File" : "Files"}`
+                      : "CSV Files"}
                   </span>
                 </>
               )}
@@ -328,44 +384,46 @@ export function ImportPage() {
         </section>
 
         {/* Expected Order Checklist */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs lg:col-span-5">
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-700">
-            Processing Order & Rules
-          </h2>
-          <p className="mt-1 text-xs leading-relaxed text-slate-500">
-            Upload any combination of 1 to 4 CSVs in a single batch. The server automatically sorts and processes them in this order:
+        <CollapseSection
+          id="import-processing-rules"
+          title="Processing Order & Rules"
+          className="self-start border border-line bg-surface p-6 lg:col-span-5"
+        >
+          <p className="mt-1 text-xs leading-relaxed text-dim">
+            Upload any combination of 1 to 4 CSVs in a single batch. The server
+            automatically sorts and processes them in this order:
           </p>
 
           <ol className="mt-4 space-y-2.5">
             {EXPECTED_FILES.map((slot) => {
               const queued = selectedFiles.some(
-                (f) => classifyFileName(f.name) === slot.key
+                (f) => classifyFileName(f.name) === slot.key,
               );
               return (
                 <li
                   key={slot.key}
                   className={[
-                    'flex items-start gap-3 rounded-xl border p-3 transition-colors',
+                    "flex items-start gap-3 border p-3 transition-colors",
                     queued
-                      ? 'border-emerald-200 bg-emerald-50/50'
-                      : 'border-slate-200 bg-slate-50/60',
-                  ].join(' ')}
+                      ? "border-ok/30 bg-ok-soft/50"
+                      : "border-line bg-canvas/60",
+                  ].join(" ")}
                 >
                   <div
                     className={[
-                      'flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold',
+                      "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold",
                       queued
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-slate-200 text-slate-700',
-                    ].join(' ')}
+                        ? "bg-ok text-on-accent"
+                        : "bg-lift text-ink-soft",
+                    ].join(" ")}
                   >
-                    {queued ? '✓' : slot.step}
+                    {queued ? <Check aria-hidden="true" className="h-3.5 w-3.5" /> : slot.step}
                   </div>
                   <div>
-                    <div className="font-mono text-xs font-semibold text-slate-900">
+                    <div className="font-mono text-xs font-semibold text-ink">
                       {slot.filename}
                     </div>
-                    <div className="mt-0.5 text-xs text-slate-600">
+                    <div className="mt-0.5 text-xs text-muted">
                       {slot.description}
                     </div>
                   </div>
@@ -374,119 +432,161 @@ export function ImportPage() {
             })}
           </ol>
 
-          <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50/60 p-3 text-xs leading-relaxed text-blue-950">
-            <strong>Auto-linking payments:</strong> Any payment whose hospital + normalized claim number does not exist yet is safely quarantined (never counted in paid totals) and auto-linked if the matching claim is imported later.
+          <div className="mt-4 border border-accent/30 bg-accent-soft p-3 text-xs leading-relaxed text-accent-fg">
+            <strong>Auto-linking payments:</strong> Any payment whose hospital +
+            normalized claim number does not exist yet is safely quarantined
+            (never counted in paid totals) and auto-linked if the matching claim
+            is imported later.
           </div>
-        </section>
+        </CollapseSection>
       </div>
 
       {/* Import Result Summary */}
-      {result && (
+      {!displayedResult && batchesQuery.isError && (
+        <p role="alert" className="text-sm text-critical">
+          Could not load the latest import.{" "}
+          <button
+            type="button"
+            className="underline"
+            onClick={() => void batchesQuery.refetch()}
+          >
+            Try again
+          </button>
+        </p>
+      )}
+      {displayedResult && (
         <section className="space-y-6">
-          <div className="rounded-2xl border border-emerald-200 bg-white p-6 shadow-xs">
+          <div className=" border border-ok/30 bg-surface p-6 ">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+                <CheckCircle2 aria-hidden="true" className="h-5 w-5 text-ok" />
                 <div>
-                  <h2 className="text-base font-semibold text-slate-900">
-                    Import Complete
+                  <h2 className="text-base font-semibold text-ink">
+                    {result ? "Import Complete" : "Latest Import"}
                   </h2>
-                  <p className="text-xs text-slate-500">
-                    {result.message ??
-                      (result.files_processed.length > 0
-                        ? `Processed: ${result.files_processed.join(', ')}`
-                        : 'Batch completed successfully.')}
+                  <p className="text-xs text-dim">
+                    {displayedResult.message ??
+                      (displayedResult.files_processed.length > 0
+                        ? `Processed: ${displayedResult.files_processed.join(", ")}`
+                        : "Batch completed successfully.")}
                   </p>
+                  {!result && latestBatch?.created_at && (
+                    <p className="text-xs text-dim">
+                      {formatDateTime(latestBatch.created_at)}
+                    </p>
+                  )}
                 </div>
               </div>
 
               <Link
                 to="/work-queue"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+                className="inline-flex items-center gap-1.5 bg-accent px-3.5 py-2 text-xs font-semibold text-on-accent hover:bg-accent-hover"
               >
                 <span>Open Work Queue</span>
-                <ArrowRight className="h-3.5 w-3.5" />
+                <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
               </Link>
             </div>
 
             {/* Entity Counts Grid */}
             <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <CountCard label="Accounts" counts={result.counts.accounts} />
-              <CountCard label="Claims" counts={result.counts.claims} />
-              <CountCard label="Payments" counts={result.counts.payments} />
-              <CountCard label="Activities" counts={result.counts.activities} />
+              <CountCard
+                label="Accounts"
+                counts={displayedResult.counts.accounts}
+              />
+              <CountCard
+                label="Claims"
+                counts={displayedResult.counts.claims}
+              />
+              <CountCard
+                label="Payments"
+                counts={displayedResult.counts.payments}
+              />
+              <CountCard
+                label="Activities"
+                counts={displayedResult.counts.activities}
+              />
             </div>
 
             {/* Payment Linking Strip */}
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-3 text-sm">
-                <span className="font-medium text-emerald-900">
+              <div className="flex items-center justify-between border border-ok/30 bg-ok-soft/60 px-4 py-3 text-sm">
+                <span className="font-medium text-ok">
                   Auto-linked previously unmatched payments
                 </span>
-                <span className="text-lg font-bold tabular-nums text-emerald-800">
-                  {result.counts.auto_linked_payments}
+                <span className="text-lg font-bold tabular-nums text-ok">
+                  {displayedResult.counts.auto_linked_payments}
                 </span>
               </div>
-              <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 text-sm">
-                <span className="font-medium text-amber-900">
+              <div className="flex items-center justify-between border border-warn/30 bg-warn-soft/60 px-4 py-3 text-sm">
+                <span className="font-medium text-warn">
                   Quarantined unmatched payments
                 </span>
-                <span className="text-lg font-bold tabular-nums text-amber-800">
-                  {result.counts.unmatched_payments}
+                <span className="text-lg font-bold tabular-nums text-warn">
+                  {displayedResult.counts.unmatched_payments}
                 </span>
               </div>
             </div>
 
-            {/* Warnings */}
-            {result.warnings.length > 0 && (
-              <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4">
-                <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-amber-900">
-                  <AlertTriangle className="h-4 w-4 text-amber-600" />
-                  <span>Import Warnings ({result.warnings.length})</span>
-                </div>
-                <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-amber-900">
-                  {result.warnings.map((w, idx) => (
-                    <li key={idx}>{w}</li>
+            <CollapseSection
+              id="import-issues"
+              title={`Import Issues (${displayedResult.warnings.length})`}
+              defaultOpen={displayedResult.warnings.length > 0}
+              className="mt-4 border border-line bg-surface p-4"
+            >
+              {displayedResult.warnings.length > 0 ? (
+                <ul className="list-disc space-y-1 pl-5 text-xs text-warn">
+                  {displayedResult.warnings.map((warning, index) => (
+                    <li key={index}>{warning}</li>
                   ))}
                 </ul>
-              </div>
-            )}
+              ) : (
+                <p className="text-xs text-muted">No import issues.</p>
+              )}
+            </CollapseSection>
           </div>
         </section>
       )}
 
       {/* Live Quarantined Unmatched Payments Table */}
-      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-6 py-4">
+      <section className="overflow-hidden border border-line bg-surface ">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-6 py-4">
           <div className="flex items-center gap-2">
-            <ShieldAlert className="h-5 w-5 text-amber-600" />
+            <ShieldAlert aria-hidden="true" className="h-5 w-5 text-warn" />
             <div>
-              <h2 className="text-base font-semibold text-slate-900">
+              <h2 className="text-base font-semibold text-ink">
                 Quarantined Unmatched Payments
               </h2>
-              <p className="text-xs text-slate-500">
-                Held outside verified recovery totals until a matching hospital claim is imported.
+              <p className="text-xs text-dim">
+                Held outside verified recovery totals until they are linked to
+                a claim.
               </p>
             </div>
           </div>
-          <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800 ring-1 ring-inset ring-amber-200 tabular-nums">
+          <span className="rounded-full bg-warn-soft px-2.5 py-0.5 text-xs font-semibold text-warn ring-1 ring-inset ring-warn/30 tabular-nums">
             {quarantinedPayments.length} quarantined
           </span>
         </div>
 
         {quarantineQuery.isLoading && quarantinedPayments.length === 0 ? (
-          <div className="px-6 py-8 text-center text-xs text-slate-500">
+          <div className="px-6 py-8 text-center text-xs text-dim">
             Checking quarantined payments…
           </div>
+        ) : quarantineQuery.isError && quarantinedPayments.length === 0 ? (
+          <p role="alert" className="px-6 py-8 text-center text-sm text-critical">
+            Could not refresh quarantined payments.{" "}
+            <button type="button" className="underline" onClick={() => void quarantineQuery.refetch()}>
+              Try again
+            </button>
+          </p>
         ) : quarantinedPayments.length === 0 ? (
-          <div className="px-6 py-10 text-center text-sm text-slate-500">
-            <CheckCircle2 className="mx-auto mb-2 h-6 w-6 text-emerald-600" />
-            No quarantined unmatched payments right now. All valid payments matched an existing claim.
+          <div className="px-6 py-10 text-center text-sm text-dim">
+            <CheckCircle2 aria-hidden="true" className="mx-auto mb-2 h-6 w-6 text-ok" />
+            No quarantined unmatched payments right now.
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-              <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
+            <table className="min-w-full divide-y divide-line text-left text-sm">
+              <thead className="bg-canvas text-xs font-semibold uppercase tracking-wide text-dim">
                 <tr>
                   <th scope="col" className="py-3 pr-3 pl-6">
                     Reference
@@ -506,28 +606,41 @@ export function ImportPage() {
                   <th scope="col" className="py-3 pr-6 pl-3">
                     Reason
                   </th>
+                  <th scope="col" className="py-3 pr-6 pl-3">
+                    Actions
+                  </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 bg-white">
+              <tbody className="divide-y divide-line bg-surface">
                 {quarantinedPayments.map((pmt) => (
-                  <tr key={pmt.id} className="hover:bg-amber-50/40">
-                    <td className="py-3 pr-3 pl-6 font-mono text-xs font-semibold text-slate-900">
+                  <tr key={pmt.id} className="hover:bg-warn-soft/40">
+                    <td className="py-3 pr-3 pl-6 font-mono text-xs font-semibold text-ink">
                       {pmt.reference}
                     </td>
-                    <td className="px-3 py-3 font-medium text-slate-700">
+                    <td className="px-3 py-3 font-medium text-ink-soft">
                       {pmt.account_id}
                     </td>
-                    <td className="px-3 py-3 font-mono text-xs text-slate-800">
+                    <td className="px-3 py-3 font-mono text-xs text-ink-soft">
                       {pmt.claim_number}
                     </td>
-                    <td className="px-3 py-3 text-slate-600 whitespace-nowrap">
+                    <td className="px-3 py-3 text-muted whitespace-nowrap">
                       {formatDate(pmt.payment_date)}
                     </td>
-                    <td className="px-3 py-3 text-right font-semibold tabular-nums text-amber-800 whitespace-nowrap">
+                    <td className="px-3 py-3 text-right font-semibold tabular-nums text-warn whitespace-nowrap">
                       {formatUsd(pmt.amount_cents)}
                     </td>
-                    <td className="py-3 pr-6 pl-3 text-xs text-slate-600">
+                    <td className="py-3 pr-6 pl-3 text-xs text-muted">
                       {pmt.reason}
+                    </td>
+                    <td className="py-3 pr-6 pl-3">
+                      <button
+                        type="button"
+                        onClick={() => setPaymentToAttach(pmt)}
+                        aria-label={`Attach payment ${pmt.reference}`}
+                        className="border border-line-strong px-3 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-soft"
+                      >
+                        Attach
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -536,6 +649,14 @@ export function ImportPage() {
           </div>
         )}
       </section>
+      {paymentToAttach && (
+        <AttachPaymentModal
+          key={paymentToAttach.id}
+          payment={paymentToAttach}
+          onClose={() => setPaymentToAttach(null)}
+          onAttached={(claimId) => handlePaymentAttached(paymentToAttach.id, claimId)}
+        />
+      )}
     </div>
   );
 }
@@ -548,24 +669,22 @@ function CountCard({
   counts: ImportEntityCounts;
 }) {
   return (
-    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
-      <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+    <div className=" border border-line bg-canvas/60 p-4">
+      <div className="text-xs font-semibold uppercase tracking-wide text-dim">
         {label}
       </div>
-      <div className="mt-1.5 text-2xl font-bold tabular-nums text-slate-900">
+      <div className="mt-1.5 text-2xl font-bold tabular-nums text-ink">
         {counts.processed}
       </div>
-      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600 tabular-nums">
-        <span className="text-emerald-700 font-medium">
-          +{counts.inserted} new
-        </span>
+      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted tabular-nums">
+        <span className="text-ok font-medium">+{counts.inserted} new</span>
         {counts.updated > 0 && (
-          <span className="text-blue-700 font-medium">
+          <span className="text-accent-fg font-medium">
             {counts.updated} updated
           </span>
         )}
         {counts.skipped > 0 && (
-          <span className="text-slate-500">{counts.skipped} skipped</span>
+          <span className="text-dim">{counts.skipped} skipped</span>
         )}
       </div>
     </div>

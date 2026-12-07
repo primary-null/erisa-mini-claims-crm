@@ -1,223 +1,309 @@
-import { useState, type FormEvent } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
-import {
-  AlertCircle,
-  KeyRound,
-  Loader2,
-  Lock,
-  Mail,
-  ShieldCheck,
-  UserCheck,
-} from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { ApiError } from '../lib/api';
+import { useState, type FormEvent } from "react";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { AlertCircle, Loader2, Lock, Mail, Stamp, UserRound } from "lucide-react";
+import { useAuth } from "../context/AuthContext";
+import { ApiError } from "../lib/api";
+import { ThemeToggle } from "../components/ThemeToggle";
+import { destinationAfterAuth } from "../lib/sessionPlace";
 
 const DEMO_USERS = [
   {
-    name: 'K. Nguyen',
-    role: 'Claims Analyst',
-    email: 'k.nguyen@erisarecovery.com',
-    password: 'AnalystDemo!1',
+    layer: "Desk",
+    name: "K. Nguyen",
+    role: "Claims Analyst",
+    email: "k.nguyen@erisarecovery.com",
+    password: "AnalystDemo!1",
   },
   {
-    name: 'M. Chen',
-    role: 'Claims Analyst',
-    email: 'm.chen@erisarecovery.com',
-    password: 'AnalystDemo!1',
+    layer: "Desk",
+    name: "M. Chen",
+    role: "Claims Analyst",
+    email: "m.chen@erisarecovery.com",
+    password: "AnalystDemo!1",
   },
   {
-    name: 'Admin User',
-    role: 'Admin',
-    email: 'admin@erisarecovery.com',
-    password: 'AdminDemo!1',
+    layer: "Portal",
+    name: "System Admin",
+    role: "Admin",
+    email: "admin@erisarecovery.com",
+    password: "AdminDemo!1",
   },
-];
+] as const;
 
 export function LoginPage() {
-  const { user, isLoading, login, serverError } = useAuth();
+  const { user, isLoading, login, register, serverError } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const [mode, setMode] = useState<"signin" | "register">("signin");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [fullName, setFullName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [demoEmail, setDemoEmail] = useState<string | null>(null);
 
-  const from = (location.state as { from?: string } | null)?.from ?? '/work-queue';
+  const from =
+    (location.state as { from?: string } | null)?.from ?? "/work-queue";
 
   if (!isLoading && user) {
-    return <Navigate to={from} replace />;
+    return <Navigate to={destinationAfterAuth({ user, from })} replace />;
+  }
+
+  function afterAuth(signedIn: { id?: number | string; email?: string; role?: string }) {
+    navigate(destinationAfterAuth({ user: signedIn, from }), { replace: true });
   }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!email.trim() || !password) {
-      setError('Enter both your work email and password to sign in.');
+    if (mode === "register") {
+      if (!fullName.trim() || !email.trim() || password.length < 8) {
+        setError("Enter your name, work email, and a password of at least 8 characters.");
+        return;
+      }
+    } else if (!email.trim() || !password) {
+      setError("Enter both your work email and password to sign in.");
       return;
     }
 
     setSubmitting(true);
     try {
-      await login(email.trim(), password);
-      navigate(from, { replace: true });
+      const signedIn =
+        mode === "register"
+          ? await register({
+              email: email.trim(),
+              password,
+              full_name: fullName.trim(),
+            })
+          : await login(email.trim(), password);
+      afterAuth(signedIn);
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.detail);
       } else {
-        setError('Unable to sign in right now. Please try again.');
+        setError(
+          mode === "register"
+            ? "Unable to create that account right now."
+            : "Unable to sign in right now. Please try again.",
+        );
       }
     } finally {
       setSubmitting(false);
     }
   }
 
-  function fillDemoCredentials(demoEmail: string, demoPassword: string) {
-    setEmail(demoEmail);
-    setPassword(demoPassword);
+  async function signInDemo(demoEmailValue: string, demoPassword: string) {
     setError(null);
+    setDemoEmail(demoEmailValue);
+    setSubmitting(true);
+    try {
+      const signedIn = await login(demoEmailValue, demoPassword);
+      afterAuth(signedIn);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.detail);
+      } else {
+        setError("Unable to open that demo door right now.");
+      }
+    } finally {
+      setSubmitting(false);
+      setDemoEmail(null);
+    }
   }
 
   return (
-    <div className="flex min-h-screen flex-col justify-center bg-slate-50 px-4 py-12 sm:px-6 lg:px-8">
-      <div className="mx-auto w-full max-w-4xl">
-        <div className="mb-8 text-center">
-          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-blue-900 text-white shadow-sm">
-            <ShieldCheck className="h-6 w-6" />
+    <div className="login-stage">
+      <aside className="login-brand">
+        <div className="flex h-9 w-9 items-center justify-center border border-line text-accent">
+          <Stamp aria-hidden="true" strokeWidth={1.75} className="h-4 w-4" />
+        </div>
+        <p className="kicker mt-8">ERISA Recovery</p>
+        <h1 className="mt-2 max-w-sm text-[2rem] leading-tight font-semibold tracking-tight text-ink">
+          The desk for denied hospital claims.
+        </h1>
+        <p className="mt-4 max-w-sm text-sm leading-relaxed text-muted">
+          Analysts work the queue. Operations run the portal. Cash is what the
+          payer posted, not what a status field says.
+        </p>
+        <ul className="login-facts">
+          <li>
+            <span className="kicker">180 days</span>
+            Appeal window from the denial letter we received.
+          </li>
+          <li>
+            <span className="kicker">Ledger</span>
+            Verified paid is matched remittance only.
+          </li>
+          <li>
+            <span className="kicker">Two doors</span>
+            Desk for claims. Portal for people and policy.
+          </li>
+        </ul>
+      </aside>
+
+      <main className="login-panel">
+        <div className="mb-8 flex items-start justify-between gap-3">
+          <div>
+            <p className="kicker">{mode === "register" ? "Create account" : "Sign in"}</p>
+            <h2 className="mt-1 text-lg font-semibold text-ink">
+              {mode === "register" ? "Join the desk" : "Open your layer"}
+            </h2>
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            ERISA Recovery · Claims CRM
-          </h1>
-          <p className="mt-1.5 text-sm text-slate-600">
-            Sign in to work denied hospital claims, track appeal deadlines, and review verified recoveries.
-          </p>
+          <ThemeToggle />
         </div>
 
-        <div className="grid gap-6 md:grid-cols-5">
-          {/* Sign In Card */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8 md:col-span-3">
-            <h2 className="text-lg font-semibold text-slate-900">Sign in to your account</h2>
-            <p className="mt-1 text-sm text-slate-500">
-              Your session is protected with a secure sign-in cookie.
-            </p>
-
-            {(error || serverError) && (
-              <div
-                role="alert"
-                className="mt-4 flex items-start gap-2.5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm text-rose-800"
-              >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-                <span>{error ?? serverError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-              <div>
-                <label
-                  htmlFor="login-email"
-                  className="block text-sm font-medium text-slate-700"
-                >
-                  Work email
-                </label>
-                <div className="relative mt-1.5">
-                  <Mail className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    id="login-email"
-                    type="email"
-                    autoComplete="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="k.nguyen@erisarecovery.com"
-                    className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="login-password"
-                  className="block text-sm font-medium text-slate-700"
-                >
-                  Password
-                </label>
-                <div className="relative mt-1.5">
-                  <Lock className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    id="login-password"
-                    type="password"
-                    autoComplete="current-password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter your password"
-                    className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={submitting}
-                className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-blue-900 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-800 focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {submitting ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Signing in…</span>
-                  </>
-                ) : (
-                  <span>Sign In</span>
-                )}
-              </button>
-            </form>
+        {(error || serverError) && (
+          <div
+            role="alert"
+            className="mb-5 flex items-start gap-2.5 border border-critical/30 bg-critical-soft px-3.5 py-3 text-sm text-critical"
+          >
+            <AlertCircle aria-hidden="true" strokeWidth={1.75} className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{error ?? serverError}</span>
           </div>
+        )}
 
-          {/* Demo Credentials Card */}
-          <div className="rounded-2xl border border-blue-200 bg-blue-50/60 p-6 md:col-span-2">
-            <div className="flex items-center gap-2 text-blue-950">
-              <KeyRound className="h-4 w-4 text-blue-700" />
-              <h2 className="text-sm font-semibold uppercase tracking-wide">
-                Demo Credentials
-              </h2>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {mode === "register" && (
+            <div>
+              <label htmlFor="login-name" className="block text-sm font-medium text-ink-soft">
+                Full name
+              </label>
+              <div className="relative mt-1.5">
+                <UserRound aria-hidden="true" strokeWidth={1.75} className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-dim" />
+                <input
+                  id="login-name"
+                  type="text"
+                  autoComplete="name"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Your name"
+                  className="w-full border border-line-strong bg-surface py-2.5 pr-3 pl-9 text-sm text-ink placeholder:text-dim focus:border-accent focus:ring-2 focus:ring-accent/20 focus:outline-none"
+                />
+              </div>
             </div>
-            <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-              Select a demo account below to fill the sign-in form immediately.
-            </p>
+          )}
+          <div>
+            <label htmlFor="login-email" className="block text-sm font-medium text-ink-soft">
+              Work email
+            </label>
+            <div className="relative mt-1.5">
+              <Mail aria-hidden="true" strokeWidth={1.75} className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-dim" />
+              <input
+                id="login-email"
+                type="email"
+                autoComplete="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="k.nguyen@erisarecovery.com"
+                className="w-full border border-line-strong bg-surface py-2.5 pr-3 pl-9 text-sm text-ink placeholder:text-dim focus:border-accent focus:ring-2 focus:ring-accent/20 focus:outline-none"
+              />
+            </div>
+          </div>
+          <div>
+            <label htmlFor="login-password" className="block text-sm font-medium text-ink-soft">
+              Password
+            </label>
+            <div className="relative mt-1.5">
+              <Lock aria-hidden="true" strokeWidth={1.75} className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-dim" />
+              <input
+                id="login-password"
+                type="password"
+                autoComplete={mode === "register" ? "new-password" : "current-password"}
+                required
+                minLength={mode === "register" ? 8 : undefined}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={mode === "register" ? "At least 8 characters" : "Enter your password"}
+                className="w-full border border-line-strong bg-surface py-2.5 pr-3 pl-9 text-sm text-ink placeholder:text-dim focus:border-accent focus:ring-2 focus:ring-accent/20 focus:outline-none"
+              />
+            </div>
+          </div>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="mt-1 inline-flex w-full items-center justify-center gap-2 bg-accent px-4 py-2.5 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-hover focus:ring-2 focus:ring-accent focus:ring-offset-2 focus:ring-offset-canvas focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {submitting ? (
+              <>
+                <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                {mode === "register" ? "Creating account…" : "Signing in…"}
+              </>
+            ) : mode === "register" ? (
+              "Create account"
+            ) : (
+              "Sign in"
+            )}
+          </button>
+        </form>
 
-            <div className="mt-4 space-y-3">
+        <p className="mt-4 text-sm text-muted">
+          {mode === "register" ? (
+            <>
+              Already on this desk?{" "}
+              <button
+                type="button"
+                className="font-medium text-ink underline-offset-4 hover:underline"
+                onClick={() => {
+                  setMode("signin");
+                  setError(null);
+                }}
+              >
+                Sign in
+              </button>
+            </>
+          ) : (
+            <>
+              New here?{" "}
+              <button
+                type="button"
+                className="font-medium text-ink underline-offset-4 hover:underline"
+                onClick={() => {
+                  setMode("register");
+                  setError(null);
+                }}
+              >
+                Create an account
+              </button>
+            </>
+          )}
+        </p>
+
+        {mode === "signin" && (
+          <div className="mt-10">
+            <p className="kicker">Demo accounts</p>
+            <p className="mt-1 text-xs text-dim">
+              Each door signs you in as that person. Admin opens the portal, not
+              the queue.
+            </p>
+            <ul className="mt-4 divide-y divide-line border border-line">
               {DEMO_USERS.map((demo) => (
-                <div
-                  key={demo.email}
-                  className="rounded-xl border border-blue-200/80 bg-white p-3.5 shadow-2xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <UserCheck className="h-3.5 w-3.5 text-blue-700" />
-                      <span className="text-sm font-semibold text-slate-900">
-                        {demo.name}
-                      </span>
+                <li key={demo.email} className="flex flex-wrap items-center gap-3 px-3 py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <span className="text-sm font-medium text-ink">{demo.name}</span>
+                      <span className="stamp tone-dim">{demo.layer}</span>
+                      <span className="stamp tone-muted">{demo.role}</span>
                     </div>
-                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
-                      {demo.role}
-                    </span>
-                  </div>
-                  <div className="mt-2 space-y-0.5 font-mono text-xs text-slate-600">
-                    <div className="truncate">{demo.email}</div>
-                    <div className="text-slate-500">Password: {demo.password}</div>
+                    <div className="mt-0.5 truncate font-mono text-[11px] text-dim">
+                      {demo.email}
+                    </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => fillDemoCredentials(demo.email, demo.password)}
-                    className="mt-2.5 w-full rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-900 transition-colors hover:bg-blue-100"
+                    disabled={submitting}
+                    onClick={() => void signInDemo(demo.email, demo.password)}
+                    className="border border-line-strong bg-canvas px-2.5 py-1 text-[11px] font-semibold tracking-wide text-ink-soft uppercase hover:bg-lift disabled:opacity-60"
                   >
-                    Fill Credentials
+                    {demoEmail === demo.email ? "Opening…" : "Sign in"}
                   </button>
-                </div>
+                </li>
               ))}
-            </div>
+            </ul>
           </div>
-        </div>
-      </div>
+        )}
+      </main>
     </div>
   );
 }
