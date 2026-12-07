@@ -556,3 +556,16 @@ def test_stub_sms_uses_configured_sender_not_client_value(
     db.expire_all()
     event = db.get(CommsEvent, resp.json()["comms_event_id"])
     assert event.e164_from == "+15555550177"
+
+
+def test_voice_twiml_openapi_has_distinct_operation_ids(client):
+    import warnings
+
+    client.app.openapi_schema = None
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        schema = client.app.openapi()
+    assert not [w for w in caught if "Duplicate Operation ID" in str(w.message)]
+    path = schema["paths"]["/api/comms/twilio/voice/twiml"]
+    assert path["get"]["operationId"] == "voice_twiml_get"
+    assert path["post"]["operationId"] == "voice_twiml_post"

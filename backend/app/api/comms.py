@@ -375,7 +375,10 @@ def _xml(content: str) -> Response:
     return Response(content=content, media_type=XML_MEDIA_TYPE)
 
 
-@router.api_route("/api/comms/twilio/voice/twiml", methods=["GET", "POST"])
+# Twilio may fetch TwiML with GET or POST. Two registrations with distinct operation ids
+# keep the OpenAPI schema free of a duplicate-id warning.
+@router.get("/api/comms/twilio/voice/twiml", operation_id="voice_twiml_get")
+@router.post("/api/comms/twilio/voice/twiml", operation_id="voice_twiml_post")
 async def voice_twiml(
     request: Request,
     to: str,
