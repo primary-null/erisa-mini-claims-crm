@@ -81,6 +81,48 @@ def test_throttle_reset_and_memory_cap(monkeypatch):
     assert len(t._failures) <= 5
 
 
+def test_throttle_cap_never_evicts_a_locked_key(monkeypatch):
+    monkeypatch.setattr("app.services.login_throttle.MAX_TRACKED_KEYS", 5)
+    t = LoginThrottle(max_failures=3, window_seconds=60, clock=lambda: 0.0)
+    for _ in range(3):
+        t.record_failure("victim@x.com", "ip")
+    assert t.retry_after("victim@x.com", "ip") is not None
+
+    # Thousands of single failures on other emails must not push the victim out.
+    for i in range(2000):
+        t.record_failure(f"spray{i}@x.com", "ip")
+    assert len(t._failures) <= 5
+    assert t.retry_after("victim@x.com", "ip") is not None
+
+
+def test_throttle_cap_evicts_expired_before_unlocked(monkeypatch):
+    monkeypatch.setattr("app.services.login_throttle.MAX_TRACKED_KEYS", 3)
+    now = [0.0]
+    t = LoginThrottle(max_failures=2, window_seconds=60, clock=lambda: now[0])
+    t.record_failure("old@x.com", "ip")
+    now[0] = 30.0
+    t.record_failure("fresh1@x.com", "ip")
+    t.record_failure("fresh2@x.com", "ip")
+    now[0] = 61.0  # "old" has expired; the two fresh keys have not.
+    t.record_failure("new@x.com", "ip")
+    assert ("old@x.com", "ip") not in t._failures
+    assert ("fresh1@x.com", "ip") in t._failures
+    assert ("fresh2@x.com", "ip") in t._failures
+    assert ("new@x.com", "ip") in t._failures
+
+
+def test_throttle_full_of_locked_keys_does_not_track_new_key(monkeypatch):
+    monkeypatch.setattr("app.services.login_throttle.MAX_TRACKED_KEYS", 2)
+    t = LoginThrottle(max_failures=1, window_seconds=60, clock=lambda: 0.0)
+    t.record_failure("a@x.com", "ip")
+    t.record_failure("b@x.com", "ip")
+    t.record_failure("c@x.com", "ip")
+    assert set(t._failures) == {("a@x.com", "ip"), ("b@x.com", "ip")}
+    assert t.retry_after("a@x.com", "ip") is not None
+    assert t.retry_after("b@x.com", "ip") is not None
+    assert t.retry_after("c@x.com", "ip") is None
+
+
 # -- throttle through the API ----------------------------------------------------
 
 

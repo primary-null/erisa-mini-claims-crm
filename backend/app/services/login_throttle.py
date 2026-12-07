@@ -56,6 +56,10 @@ class LoginThrottle:
             now = self._clock()
             if key not in self._failures and len(self._failures) >= MAX_TRACKED_KEYS:
                 self._evict(now)
+                if len(self._failures) >= MAX_TRACKED_KEYS:
+                    # Every tracked key is locked out. Dropping one would lift its lock,
+                    # so the new key goes untracked instead.
+                    return
             times = self._failures.setdefault(key, deque())
             times.append(now)
             while len(times) > self.max_failures:
@@ -67,7 +71,17 @@ class LoginThrottle:
             self._failures.pop((email, client), None)
 
     def _evict(self, now: float) -> None:
+        """Make room for one key: drop expired keys, then the oldest unlocked keys.
+
+        A key that is currently locked out is never evicted; otherwise an attacker could
+        lift a lock by failing logins for enough other emails to push it out.
+        """
         for key in list(self._failures):
             self._recent(key, now)
-        while len(self._failures) >= MAX_TRACKED_KEYS:
-            self._failures.pop(next(iter(self._failures)))
+        if len(self._failures) < MAX_TRACKED_KEYS:
+            return
+        for key in list(self._failures):
+            if len(self._failures[key]) < self.max_failures:
+                del self._failures[key]
+                if len(self._failures) < MAX_TRACKED_KEYS:
+                    return
