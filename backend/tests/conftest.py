@@ -1,8 +1,18 @@
 """Shared pytest fixtures."""
 
+import os
+import shutil
+import tempfile
 from collections.abc import Generator
 from datetime import date
 from pathlib import Path
+
+# Point the app's own DATABASE_URL at a scratch path *before* any ``app`` import, so a
+# test that accidentally reaches the module-level engine can never open the
+# developer's real erisa_crm.db. The guard fixture below asserts it stays untouched.
+_GUARD_DIR = Path(tempfile.mkdtemp(prefix="erisa-pytest-guard-"))
+APP_DB_GUARD_PATH = _GUARD_DIR / "must_never_be_created.db"
+os.environ["DATABASE_URL"] = f"sqlite:///{APP_DB_GUARD_PATH.as_posix()}"
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,6 +26,17 @@ from app.db.base import Base
 from app.db.session import create_app_engine, get_db
 from app.main import create_app
 from app.services.seed import seed_demo_users
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _app_database_untouched():
+    """Fail the run if anything opened the configured app database."""
+    yield
+    try:
+        leaked = sorted(p.name for p in _GUARD_DIR.iterdir())
+        assert not leaked, f"tests touched the configured app database: {leaked}"
+    finally:
+        shutil.rmtree(_GUARD_DIR, ignore_errors=True)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

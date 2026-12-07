@@ -1,6 +1,7 @@
 """Database engine and session management with SQLite WAL + FK PRAGMAs."""
 
 from collections.abc import Generator
+from functools import lru_cache
 
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
@@ -30,9 +31,35 @@ def create_app_engine(database_url: str) -> Engine:
     return engine
 
 
-_settings = get_settings()
-engine = create_app_engine(_settings.database_url)
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+@lru_cache
+def get_engine() -> Engine:
+    """Build the app engine on first use, so importing the app never opens the database."""
+    return create_app_engine(get_settings().database_url)
+
+
+@lru_cache
+def get_sessionmaker() -> sessionmaker[Session]:
+    """Session factory bound to :func:`get_engine` (created on first use)."""
+    return sessionmaker(
+        bind=get_engine(), autoflush=False, autocommit=False, expire_on_commit=False
+    )
+
+
+class _LazySessionLocal:
+    """Callable stand-in for ``sessionmaker``: ``SessionLocal()`` returns a new Session."""
+
+    def __call__(self, **kwargs) -> Session:
+        return get_sessionmaker()(**kwargs)
+
+
+SessionLocal = _LazySessionLocal()
+
+
+def __getattr__(name: str):
+    """Keep ``from app.db.session import engine`` working, lazily."""
+    if name == "engine":
+        return get_engine()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def get_db() -> Generator[Session, None, None]:

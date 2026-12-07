@@ -11,7 +11,7 @@ from app.services.importer import ImportValidationError, import_directory
 from app.services.seed import seed_demo_users
 
 
-def _cmd_seed_users() -> int:
+def _cmd_seed_demo_users() -> int:
     with SessionLocal() as db:
         created = seed_demo_users(db)
     print(json.dumps({"users_created": created}))
@@ -46,14 +46,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="ERISA Claims CRM CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("seed-users", help="Seed default demo users idempotently")
+    sub.add_parser(
+        "seed-demo-users",
+        aliases=["seed-users"],
+        help="Create the demo analyst/admin accounts if missing (idempotent)",
+    )
 
     imp = sub.add_parser("import-dir", help="Import CSVs from a directory")
     imp.add_argument("path", nargs="?", default=None, help="Directory containing CSV files")
 
     args = parser.parse_args(argv)
-    if args.command == "seed-users":
-        return _cmd_seed_users()
+    if args.command in ("seed-demo-users", "seed-users"):
+        return _cmd_seed_demo_users()
     if args.command == "import-dir":
         return _cmd_import_dir(args.path)
     return 1
