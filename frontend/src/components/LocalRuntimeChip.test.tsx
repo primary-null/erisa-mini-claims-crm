@@ -37,8 +37,8 @@ describe("LocalRuntimeChip", () => {
       </LocalNotifyProvider>,
     );
 
-    expect(await screen.findByText("Local AI cold")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Warm up" })).not.toBeInTheDocument();
+    expect(await screen.findByText("Local AI idle")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start model" })).not.toBeInTheDocument();
     expect(screen.queryByText(/RTX 4070/i)).not.toBeInTheDocument();
   });
 
@@ -67,7 +67,7 @@ describe("LocalRuntimeChip", () => {
     );
 
     expect(await screen.findByText("Local AI off")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Warm up" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start model" })).not.toBeInTheDocument();
   });
 
   it("lets operations warm up when warmup is recommended", async () => {
@@ -105,21 +105,21 @@ describe("LocalRuntimeChip", () => {
       </LocalNotifyProvider>,
     );
 
-    expect(await screen.findByText("Local AI cold")).toBeInTheDocument();
+    expect(await screen.findByText("Local AI idle")).toBeInTheDocument();
     expect(screen.queryByText(/Example Laptop/i)).not.toBeInTheDocument();
 
-    const warmupBtn = screen.getByRole("button", { name: "Warm up" });
+    const warmupBtn = screen.getByRole("button", { name: "Start model" });
     expect(warmupBtn).toHaveAttribute(
       "title",
-      "Load llama3.2 into VRAM (can take ~90s on a compact GPU)",
+      "Start llama3.2 now (may take up to 90 seconds)",
     );
 
     await user.click(warmupBtn);
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Warming…" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Starting…" })).toBeDisabled();
     });
-    expect(screen.getByRole("log", { name: "Model warm-up" })).toBeInTheDocument();
-    expect(screen.getByText(/POST \/api\/local\/warmup for llama3.2/)).toBeInTheDocument();
+    expect(screen.getByRole("log", { name: "AI startup progress" })).toBeInTheDocument();
+    expect(screen.getByText(/Starting llama3.2…/)).toBeInTheDocument();
     expect(screen.getByText(/Example GPU 8GB/)).toBeInTheDocument();
 
     warm = true;
@@ -129,8 +129,8 @@ describe("LocalRuntimeChip", () => {
 
     expect(await screen.findByText("Local AI · llama3.2")).toBeInTheDocument();
     expect(
-      await screen.findByText("Local AI is reachable (llama3.2)"),
+      await screen.findByText("Local AI is ready (llama3.2)"),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Warm up" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Start model" })).toBeEnabled();
   });
 });

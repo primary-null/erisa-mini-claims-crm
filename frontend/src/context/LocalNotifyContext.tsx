@@ -75,7 +75,7 @@ function hardwareSummary(runtime: LocalRuntime | null): string[] {
       : typeof hw.ram_gb === "number"
         ? `${hw.ram_gb} GB RAM`
         : typeof hw.vram_gb === "number"
-          ? `${hw.vram_gb} GB VRAM hint`
+          ? `${hw.vram_gb} GB GPU memory`
           : null;
   if (gpu) lines.push(gpu);
   if (ram) lines.push(ram);
@@ -214,10 +214,10 @@ export function LocalNotifyProvider({
 
       if (prev === false && next.llm_reachable === true) {
         const model = next.llm_model ?? "the selected model";
-        pushToast(`Local AI is reachable (${model})`, "ok", true);
+        pushToast(`Local AI is ready (${model})`, "ok", true);
       } else if (prev === true && next.llm_reachable === false) {
         pushToast(
-          "Local AI unreachable — summaries will wait or fail closed",
+          "Local AI is unavailable — AI summaries cannot run right now",
           "warn",
           true,
         );
@@ -237,7 +237,7 @@ export function LocalNotifyProvider({
         });
         if (prev === true) {
           pushToast(
-            "Local AI unreachable — summaries will wait or fail closed",
+            "Local AI is unavailable — AI summaries cannot run right now",
             "warn",
             true,
           );
@@ -310,10 +310,10 @@ export function LocalNotifyProvider({
     const model = currentRuntime?.llm_model ?? "the selected model";
     const timeout = currentRuntime?.llm_timeout_seconds ?? 120;
     const opening: WarmupTraceLine[] = [
-      { atMs: 0, text: `POST /api/local/warmup for ${model}` },
+      { atMs: 0, text: `Starting ${model}…` },
       {
         atMs: 0,
-        text: `Ollama generate prompt "ok", stream off, timeout ${timeout}s. No claim data.`,
+        text: `Checking model readiness (timeout ${timeout}s, no claim data sent).`,
       },
       ...hardwareSummary(currentRuntime).map((text) => ({ atMs: 0, text })),
     ];
@@ -336,7 +336,7 @@ export function LocalNotifyProvider({
                   ...trace.lines,
                   {
                     atMs: Date.now() - startedAt,
-                    text: "Waiting on model load into VRAM (first generate after idle).",
+                    text: "Loading model into memory (first run after idle)…",
                   },
                 ],
               }
@@ -353,7 +353,7 @@ export function LocalNotifyProvider({
                   ...trace.lines,
                   {
                     atMs: Date.now() - startedAt,
-                    text: "Still loading. Compact usually fits GPU VRAM; bulk often spills to CPU.",
+                    text: "Still loading. Larger models may take longer to start.",
                   },
                 ],
               }
@@ -370,7 +370,7 @@ export function LocalNotifyProvider({
                   ...trace.lines,
                   {
                     atMs: Date.now() - startedAt,
-                    text: `Request still open. Desk waits up to ${timeout}s before unreachable.`,
+                    text: `Still waiting for response (timeout ${timeout}s).`,
                   },
                 ],
               }
@@ -388,25 +388,22 @@ export function LocalNotifyProvider({
 
       const closing: WarmupTraceLine[] = [];
       if (res.ok && res.warm) {
-        const parts = [`Generate returned warm in ${formatMs(elapsedMs)}.`];
+        const parts = [`Model ready in ${formatMs(elapsedMs)}.`];
         if (typeof res.load_duration_ms === "number") {
-          parts.push(`Ollama load ${formatMs(res.load_duration_ms)}.`);
+          parts.push(`Load time ${formatMs(res.load_duration_ms)}.`);
         }
         if (typeof res.total_duration_ms === "number") {
           parts.push(`Total ${formatMs(res.total_duration_ms)}.`);
         }
-        if (typeof res.eval_count === "number") {
-          parts.push(`eval_count ${res.eval_count}.`);
-        }
         closing.push({ atMs: elapsedMs, text: parts.join(" ") });
       } else if (res.ok) {
-        closing.push({ atMs: elapsedMs, text: "This AI server does not require warm-up." });
+        closing.push({ atMs: elapsedMs, text: "This AI service is already ready." });
       } else {
         closing.push({
           atMs: elapsedMs,
-          text: `Warm-up did not complete (${res.error ?? "unreachable"}).`,
+          text: `Could not start AI model (${res.error ?? "unavailable"}).`,
         });
-        pushToast(res.error ?? "Local AI warm-up did not complete.", "warn", false);
+        pushToast(res.error ?? "Local AI could not start.", "warn", false);
       }
 
       setWarmupTrace((trace) => ({
@@ -435,7 +432,7 @@ export function LocalNotifyProvider({
         });
         if (prev === false) {
           const ready = res.llm_model ?? "the selected model";
-          pushToast(`Local AI is reachable (${ready})`, "ok", true);
+          pushToast(`Local AI is ready (${ready})`, "ok", true);
         }
       }
       return res;
@@ -445,7 +442,7 @@ export function LocalNotifyProvider({
         const msg =
           err instanceof ApiError
             ? err.detail
-            : "Local AI warm-up request failed.";
+            : "Local AI could not start.";
         pushToast(msg, "warn", false);
         setWarmupTrace((trace) => ({
           startedAt,

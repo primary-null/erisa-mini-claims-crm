@@ -27,7 +27,7 @@ export const IDLE_TIMING: Record<IdlePace, IdleTiming> = {
   test: {
     idleMs: 60 * 1000,
     warnMs: 15 * 1000,
-    label: "1 minute (desk test)",
+    label: "1 minute (test)",
   },
 };
 

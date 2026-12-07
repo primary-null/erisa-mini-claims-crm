@@ -65,19 +65,19 @@ it("logs call and text activity and keeps manual activity submission available",
   );
 
   const card = within(await screen.findByRole("region", { name: "Reach payer" }));
-  const number = card.getByLabelText("Payer number (E.164)");
+  const number = card.getByLabelText("Payer phone number");
   const call = card.getByRole("button", { name: "Call" });
   const text = card.getByRole("button", { name: "Text" });
   expect(number).toHaveValue("+15551210001");
   await user.clear(number);
   expect(call).toBeDisabled();
   expect(text).toBeDisabled();
-  expect(card.getByText("Add an E.164 number")).toBeInTheDocument();
+  expect(card.getByText("Enter a phone number")).toBeInTheDocument();
 
   await user.type(number, "+15551210006");
   await user.click(call);
   expect(await screen.findByText("Outbound call initiated")).toBeInTheDocument();
-  expect(await card.findByText(/stub \/ logged \/ voice/)).toBeInTheDocument();
+  expect(await card.findByText(/voice · logged/)).toBeInTheDocument();
   expect(open).toHaveBeenCalledWith("tel:+15551210006", "_self");
   expect(fetchMock).toHaveBeenCalledWith(`${claimPath}/comms/call`, expect.objectContaining({
     method: "POST",
@@ -86,11 +86,11 @@ it("logs call and text activity and keeps manual activity submission available",
   }));
 
   expect(text).toBeDisabled();
-  await user.type(card.getByLabelText("Your desk (optional on stub)"), "+15551210999");
+  await user.type(card.getByLabelText("Your phone number (optional)"), "+15551210999");
   await user.type(card.getByLabelText("Text message"), "Please confirm receipt");
   await user.click(text);
   expect(await screen.findByText("Please confirm receipt", { selector: "p" })).toBeInTheDocument();
-  expect(await card.findByText(/stub \/ logged \/ sms/)).toBeInTheDocument();
+  expect(await card.findByText(/sms · logged/)).toBeInTheDocument();
   expect(open).toHaveBeenCalledWith(
     `sms:+15551210006?body=${encodeURIComponent("Please confirm receipt")}`,
     "_self",

@@ -127,7 +127,7 @@ describe("LocalNotifyContext", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(requestPermission).not.toHaveBeenCalled();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Warm up" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start model" })).not.toBeInTheDocument();
 
     // 20s later -> false -> true transition
     await act(async () => {
@@ -135,7 +135,7 @@ describe("LocalNotifyContext", () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(
-      screen.getByText("Local AI is reachable (llama3.2)"),
+      screen.getByText("Local AI is ready (llama3.2)"),
     ).toBeInTheDocument();
     const region = screen.getByLabelText("Local AI notifications");
     expect(region.className).toContain("bottom-4");
@@ -143,7 +143,7 @@ describe("LocalNotifyContext", () => {
     expect(screen.getAllByRole("status").length).toBeLessThanOrEqual(2);
     expect(notificationInstances).toHaveLength(1);
     expect(notificationInstances[0].options?.body).toBe(
-      "Local AI is reachable (llama3.2)",
+      "Local AI is ready (llama3.2)",
     );
 
     // Auto-dismiss after 6s
@@ -151,7 +151,7 @@ describe("LocalNotifyContext", () => {
       await vi.advanceTimersByTimeAsync(LOCAL_TOAST_TTL_MS);
     });
     expect(
-      screen.queryByText("Local AI is reachable (llama3.2)"),
+      screen.queryByText("Local AI is ready (llama3.2)"),
     ).not.toBeInTheDocument();
 
     // Remaining 14s to hit next 20s poll -> true -> false transition
@@ -160,11 +160,11 @@ describe("LocalNotifyContext", () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(
-      screen.getByText("Local AI unreachable — summaries will wait or fail closed"),
+      screen.getByText("Local AI is unavailable — AI summaries cannot run right now"),
     ).toBeInTheDocument();
     expect(notificationInstances).toHaveLength(2);
     expect(notificationInstances[1].options?.body).toBe(
-      "Local AI unreachable — summaries will wait or fail closed",
+      "Local AI is unavailable — AI summaries cannot run right now",
     );
 
     // Escape dismisses immediately
@@ -173,7 +173,7 @@ describe("LocalNotifyContext", () => {
     });
     expect(
       screen.queryByText(
-        "Local AI unreachable — summaries will wait or fail closed",
+        "Local AI is unavailable — AI summaries cannot run right now",
       ),
     ).not.toBeInTheDocument();
   });
@@ -214,7 +214,7 @@ describe("LocalNotifyContext", () => {
       await vi.advanceTimersByTimeAsync(LOCAL_RUNTIME_POLL_MS);
     });
 
-    expect(screen.getByText("Local AI is reachable (llama3.2)")).toBeInTheDocument();
+    expect(screen.getByText("Local AI is ready (llama3.2)")).toBeInTheDocument();
     expect(constructed).toEqual([]);
     expect(requestPermission).not.toHaveBeenCalled();
   });

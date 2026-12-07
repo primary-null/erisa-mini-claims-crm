@@ -36,15 +36,15 @@ export function WarmupTrace() {
     <div
       role="log"
       aria-live="polite"
-      aria-label="Model warm-up"
+      aria-label="AI startup progress"
       className="w-full border border-line bg-canvas px-3 py-2 font-mono text-[11px] leading-relaxed text-ink-soft"
     >
       <p className="text-[10px] tracking-wide text-dim uppercase">
         {warmupTrace.status === "running"
-          ? "Warming"
+          ? "Starting"
           : warmupTrace.status === "ok"
-            ? "Warm"
-            : "Warm-up failed"}
+            ? "Ready"
+            : "Startup failed"}
         {warmupTrace.model ? ` · ${warmupTrace.model}` : ""}
         <span className="ml-2 tabular-nums text-muted">{formatElapsed(elapsed)}</span>
       </p>

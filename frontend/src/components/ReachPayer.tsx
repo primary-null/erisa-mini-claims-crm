@@ -74,7 +74,7 @@ export function ReachPayer({ claimId, claimNumber, payerName }: ReachPayerProps)
       </h2>
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
         <label className="text-sm font-medium text-ink">
-          Payer number (E.164)
+          Payer phone number
           <input
             type="tel"
             placeholder="+15551210001"
@@ -84,7 +84,7 @@ export function ReachPayer({ claimId, claimNumber, payerName }: ReachPayerProps)
           />
         </label>
         <label className="text-sm font-medium text-ink">
-          Your desk (optional on stub)
+          Your phone number (optional)
           <input
             type="tel"
             value={desk}
@@ -142,11 +142,11 @@ export function ReachPayer({ claimId, claimNumber, payerName }: ReachPayerProps)
         >
           Email
         </button>
-        {!to && <span className="text-sm text-dim">Add an E.164 number</span>}
+        {!to && <span className="text-sm text-dim">Enter a phone number</span>}
       </div>
       {lastEvent && (
         <p role="status" className="mt-3 text-sm text-dim">
-          Last communication: {lastEvent.provider} / {lastEvent.status} / {lastEvent.channel}
+          Last contact: {lastEvent.channel} · {lastEvent.status}
         </p>
       )}
       {outboundError && (

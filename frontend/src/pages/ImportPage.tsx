@@ -225,7 +225,7 @@ export function ImportPage() {
           ) : (
             <FolderInput aria-hidden="true" className="h-4 w-4 text-dim" />
           )}
-          <span>Import Sample data/ Folder</span>
+          <span>Import Sample Data</span>
         </button>
       </div>
 
@@ -354,8 +354,8 @@ export function ImportPage() {
 
           <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs text-dim">
-              Re-importing existing claim numbers or payment references safely
-              deduplicates records.
+              Re-importing existing claim numbers or payment references updates
+              them without creating duplicates.
             </span>
             <button
               type="button"

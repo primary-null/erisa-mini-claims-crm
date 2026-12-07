@@ -68,7 +68,7 @@ describe("UserMenu", () => {
 
     expect(screen.getByRole("menuitem", { name: "Settings" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Sign out" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Admin portal" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Admin" })).not.toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Settings" })).toHaveFocus();
     fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
     expect(screen.getByRole("menuitem", { name: "Sign out" })).toHaveFocus();
@@ -92,10 +92,10 @@ describe("UserMenu", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Admin User/ }));
     const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
-    expect(items[0]).toBe("Admin portal");
+    expect(items[0]).toBe("Admin");
     expect(items[1]).toBe("Settings");
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "Admin portal" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Admin" }));
     expect(screen.getByRole("heading", { name: "Admin destination" })).toBeInTheDocument();
   });
 });

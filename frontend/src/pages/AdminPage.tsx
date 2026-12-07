@@ -30,10 +30,10 @@ const RANK_OPTIONS = [
 ] as const;
 
 const HORSEPOWER_OPTIONS: { value: Horsepower; label: string }[] = [
-  { value: "desk", label: "Desk default" },
-  { value: "work", label: "Work" },
-  { value: "bulk", label: "Bulk" },
-  { value: "zdr", label: "ZDR" },
+  { value: "desk", label: "Default" },
+  { value: "work", label: "Standard" },
+  { value: "bulk", label: "Large" },
+  { value: "zdr", label: "Hosted AI" },
 ];
 
 const HORSEPOWER_TIERS: Record<Horsepower, ReadonlyArray<LocalModel["tier"]>> = {
@@ -103,7 +103,7 @@ function HorsepowerGrant({
   return (
     <div className="flex min-w-[11rem] flex-col gap-1">
       <select
-        aria-label={`LLM horsepower for ${name}`}
+        aria-label={`AI model access for ${name}`}
         value={horsepower}
         disabled={disabled}
         onChange={(event) =>
@@ -128,7 +128,7 @@ function HorsepowerGrant({
             }
             className={selectClass}
           >
-            <option value="">Inherit desk model</option>
+            <option value="">Use default model</option>
             {allowed.map((model) => (
               <option key={`${model.source}:${model.name}`} value={`${model.source}:${model.name}`}>
                 Primary · {model.name}
@@ -144,7 +144,7 @@ function HorsepowerGrant({
             }
             className={selectClass}
           >
-            <option value="">No second agent</option>
+            <option value="">Same as primary</option>
             {allowed.map((model) => (
               <option key={`sec-${model.source}:${model.name}`} value={`${model.source}:${model.name}`}>
                 Secondary · {model.name}
@@ -203,10 +203,10 @@ export function AdminPage() {
   if (!isAdmin(user)) {
     return (
       <div className="mx-auto max-w-lg border border-line bg-surface px-6 py-10 text-center">
-        <p className="kicker">Back office</p>
+        <p className="kicker">Administration</p>
         <h1 className="mt-2 text-xl font-semibold text-ink">Admin access required</h1>
         <p className="mt-2 text-sm text-muted">
-          This portal is for operations staff. Analysts work claims from the desk.
+          This page is for admins only. Analysts can work claims from the Work Queue.
         </p>
         <Link
           to="/work-queue"
@@ -222,7 +222,7 @@ export function AdminPage() {
     overview.error instanceof ApiError
       ? overview.error.detail
       : overview.isError
-        ? "Could not load the admin portal."
+        ? "Could not load the admin page."
         : patchUser.error instanceof ApiError
           ? patchUser.error.detail
           : upgradePlan.error instanceof ApiError
@@ -237,11 +237,11 @@ export function AdminPage() {
   return (
     <div className="space-y-5">
       <div>
-        <p className="kicker">Back office</p>
-        <h1 className="text-xl font-semibold tracking-tight text-ink">Admin portal</h1>
+        <p className="kicker">Administration</p>
+        <h1 className="text-xl font-semibold tracking-tight text-ink">Admin</h1>
         <p className="mt-1 max-w-2xl text-sm text-muted">
-          People, ranks, and desk software. This is not the claims queue. Analysts
-          never see this screen.
+          Manage team roles, default layouts, and AI settings. Only admins can
+          view this page.
         </p>
       </div>
 
@@ -279,14 +279,16 @@ export function AdminPage() {
 
       <section className="border border-line bg-surface">
         <div className="border-b border-line px-4 py-3">
-          <h2 className="text-sm font-semibold text-ink">Software plan</h2>
+          <h2 className="text-sm font-semibold text-ink">Demo mode</h2>
           <p className="mt-0.5 text-xs text-dim">
-            Desk is the local walkthrough. Recovery is the full product shape for
-            this demo — no billing, one click.
+            Switch from standard mode to full demo mode to unlock all features.
+            No billing is required.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3 px-4 py-3">
-          <span className="stamp tone-ink">{plan?.label ?? "Desk"}</span>
+          <span className="stamp tone-ink">
+            {plan?.key === "recovery" ? "Full demo" : "Standard"}
+          </span>
           {canUpgrade ? (
             <button
               type="button"
@@ -294,21 +296,20 @@ export function AdminPage() {
               onClick={() => upgradePlan.mutate()}
               className="border border-line-strong bg-canvas px-2.5 py-1 text-[12px] font-medium text-ink hover:bg-lift disabled:opacity-60"
             >
-              {upgradePlan.isPending ? "Upgrading…" : "Upgrade to Recovery"}
+              {upgradePlan.isPending ? "Enabling…" : "Enable full demo mode"}
             </button>
           ) : (
-            <p className="text-xs text-muted">This desk is already on Recovery.</p>
+            <p className="text-xs text-muted">Full demo mode is already enabled.</p>
           )}
         </div>
       </section>
 
       <section className="border border-line bg-surface">
         <div className="border-b border-line px-4 py-3">
-          <h2 className="text-sm font-semibold text-ink">Desk users</h2>
+          <h2 className="text-sm font-semibold text-ink">Team members</h2>
           <p className="mt-0.5 text-xs text-dim">
-            Promote a person when they earn more access. Default split pairing is
-            a starting workflow; they can still change it in Settings. Users
-            share the desk model until you assign them another model.
+            Change a user’s role, default split-view layout, or AI model access.
+            Users can still customize their own split view in Settings.
           </p>
         </div>
         <div className="overflow-x-auto">
@@ -317,9 +318,9 @@ export function AdminPage() {
               <tr>
                 <th className="px-4 py-2">Name</th>
                 <th className="px-4 py-2">Email</th>
-                <th className="px-4 py-2">Rank</th>
-                <th className="px-4 py-2">Split default</th>
-                <th className="px-4 py-2">LLM horsepower</th>
+                <th className="px-4 py-2">Role</th>
+                <th className="px-4 py-2">Default split view</th>
+                <th className="px-4 py-2">AI model access</th>
                 <th className="px-4 py-2">Status</th>
               </tr>
             </thead>
@@ -331,7 +332,7 @@ export function AdminPage() {
                   <td className="px-4 py-2">
                     <select
                       id={`rank-${row.id}`}
-                      aria-label={`Rank for ${row.name}`}
+                      aria-label={`Role for ${row.name}`}
                       value={row.role}
                       disabled={patchUser.isPending}
                       onChange={(event) =>
@@ -351,7 +352,7 @@ export function AdminPage() {
                   </td>
                   <td className="px-4 py-2">
                     <select
-                      aria-label={`Split default for ${row.name}`}
+                      aria-label={`Default split view for ${row.name}`}
                       value={pairingValue(row.desk_layout)}
                       disabled={patchUser.isPending}
                       onChange={(event) => {
@@ -403,7 +404,7 @@ export function AdminPage() {
 
       <section className="border border-line bg-surface">
         <div className="border-b border-line px-4 py-3">
-          <h2 className="text-sm font-semibold text-ink">Local AI</h2>
+          <h2 className="text-sm font-semibold text-ink">AI settings</h2>
         </div>
         <div className="px-4 py-3">
           <LocalRuntimeChip manualWarmup />

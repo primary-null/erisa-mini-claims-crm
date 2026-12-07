@@ -29,7 +29,7 @@ export function IdleTimeoutModal({
         className="w-full max-w-md border border-line-strong bg-surface p-5 shadow-[0_24px_48px_var(--hover-shadow)] desk-rise"
       >
         <h2 id="idle-timeout-title" className="text-lg font-semibold text-ink">
-          Still at the desk?
+          Are you still there?
         </h2>
         <p id="idle-timeout-copy" className="mt-2 text-sm text-muted">
           No activity for {idleLabel}. Signing out in{" "}

@@ -67,7 +67,7 @@ describe("CommandPalette", () => {
     expect(screen.getByRole("option", { name: /Dashboard/ })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /Import/ })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /Settings/ })).toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: /Admin portal/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Admin/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/CLM-|patient|MBR-/i)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("option", { name: /Dashboard/ }));
@@ -79,13 +79,13 @@ describe("CommandPalette", () => {
     installSession("admin");
     const onClose = renderPalette();
 
-    expect(await screen.findByRole("option", { name: /Admin portal/ })).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /Admin/ })).toBeInTheDocument();
 
     const search = screen.getByRole("textbox", { name: "Search destinations" });
     fireEvent.change(search, { target: { value: "set" } });
     expect(screen.getByRole("option", { name: /Settings/ })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /Work Queue/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: /Admin portal/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Admin/ })).not.toBeInTheDocument();
 
     fireEvent.keyDown(search, { key: "Enter" });
     expect(screen.getByRole("heading", { name: "Settings destination" })).toBeInTheDocument();

@@ -121,7 +121,7 @@ export function UserMenu() {
               onClick={() => setOpen(false)}
               className="block px-3 py-1.5 text-[13px] text-ink-soft no-underline hover:bg-lift hover:text-ink"
             >
-              Admin portal
+              Admin
             </Link>
           )}
           <Link

@@ -18,7 +18,7 @@ const DESK_DESTINATIONS: Destination[] = [
 
 const ADMIN_DESTINATION: Destination = {
   to: "/admin",
-  label: "Admin portal",
+  label: "Admin",
   hint: "",
 };
 

@@ -412,7 +412,7 @@ export function ClaimDetailPage() {
 
       {/* Financial Truth Bar */}
       <section
-        aria-label="Financial truth bar"
+        aria-label="Claim financial summary"
         className="overflow-hidden border border-line bg-surface "
       >
         <div className="grid divide-y divide-line sm:grid-cols-2 sm:divide-y-0 sm:divide-x lg:grid-cols-5">
@@ -535,7 +535,7 @@ export function ClaimDetailPage() {
             <h2 className="text-base font-semibold text-ink">Log Activity</h2>
             <p className="mt-0.5 text-xs text-dim">
               Record payer calls, hospital emails, chats, or internal notes.
-              Author is automatically stamped from your signed-in account.
+              Your name is recorded automatically.
             </p>
 
             <form onSubmit={handleCreateActivity} className="mt-4 space-y-4">
@@ -697,7 +697,7 @@ export function ClaimDetailPage() {
               <div className="flex items-center gap-2">
                 <ReceiptText aria-hidden="true" className="h-4 w-4 text-ok" />
                 <h2 className="text-base font-semibold text-ink">
-                  Payments Ledger
+                  Verified Payments
                 </h2>
               </div>
               <span className="rounded-full bg-ok-soft px-2 py-0.5 text-xs font-semibold text-ok">

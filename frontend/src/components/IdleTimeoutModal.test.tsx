@@ -15,12 +15,12 @@ describe("IdleTimeoutModal", () => {
       <IdleTimeoutModal
         open
         remainingMs={14500}
-        idleLabel="1 minute (desk test)"
+        idleLabel="1 minute (test)"
         onStay={onStay}
         onSignOut={onSignOut}
       />,
     );
-    expect(screen.getByRole("alertdialog", { name: "Still at the desk?" })).toBeInTheDocument();
+    expect(screen.getByRole("alertdialog", { name: "Are you still there?" })).toBeInTheDocument();
     expect(screen.getByText("15s")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Stay signed in" }));
     expect(onStay).toHaveBeenCalledOnce();

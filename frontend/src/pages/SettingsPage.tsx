@@ -23,8 +23,8 @@ import { isAdmin, type LocalModel } from "../types/api";
 
 const MODEL_TIERS = [
   ["compact", "Compact"],
-  ["work", "Work"],
-  ["bulk", "Bulk"],
+  ["work", "Standard"],
+  ["bulk", "Large"],
 ] as const;
 
 const MODEL_ICONS = { cpu: Cpu, gpu: Gpu, cloud: Cloud };
@@ -50,12 +50,12 @@ export function LocalModelPicker() {
     return (
       <p role="status" className="mt-3 text-sm text-muted">
         {models.error instanceof ApiError && models.error.status === 404
-          ? "Model catalog is not on this API yet"
-          : "Could not load the model catalog."}
+          ? "AI model list is not available yet."
+          : "Could not load AI models."}
       </p>
     );
   }
-  if (!models.data) return <p className="mt-3 text-sm text-muted">Loading model catalog…</p>;
+  if (!models.data) return <p className="mt-3 text-sm text-muted">Loading AI models…</p>;
 
   const { provider, selected_model: current, catalog, zdr_configured: hosted } = models.data;
   const selectedTier = catalog.find(
@@ -81,7 +81,7 @@ export function LocalModelPicker() {
           {model.name}
           {model.parameter_size && <span className="ml-2 text-xs text-muted">{model.parameter_size}</span>}
           {modelProvider === "local" && model.fits_vram_hint === false && (
-            <span className="block text-xs text-warn">May exceed this GPU’s VRAM.</span>
+            <span className="block text-xs text-warn">May exceed this server’s GPU memory.</span>
           )}
         </span>
       </label>
@@ -94,17 +94,17 @@ export function LocalModelPicker() {
         <span className="text-muted">Current model </span>
         <strong>{current || "Unavailable"}</strong>
         {selectedTier && <span className="ml-2 text-muted">{MODEL_TIERS.find(([tier]) => tier === selectedTier)?.[1]}</span>}
-        {provider === "zdr" && <span className="ml-2 text-muted">Hosted ZDR</span>}
+        {provider === "zdr" && <span className="ml-2 text-muted">Hosted AI</span>}
       </p>
       {user?.llm_alloc ? (
         <p className="text-xs text-muted">
-          Your grant is {user.llm_alloc.horsepower}. Claim summaries use your
-          primary; the dashboard uses a secondary agent when one is set. Rank
-          does not raise this automatically.
+          Claim summaries and the dashboard brief use the AI model your admin
+          assigned to you.
         </p>
       ) : (
         <p className="text-xs text-muted">
-          You are on the desk default. Extra horsepower is an admin grant.
+          You are using the default AI model. Ask an admin if you need a
+          different model.
         </p>
       )}
       {admin ? (
@@ -120,18 +120,18 @@ export function LocalModelPicker() {
               </div>
             );
           })}
-          {localModels.length === 0 && <p className="text-muted">No local models in the catalog.</p>}
+          {localModels.length === 0 && <p className="text-muted">No local AI models are available.</p>}
           {hosted && (
-            <div role="group" aria-label="Hosted ZDR">
-              <p className="stamp tone-muted">Hosted ZDR</p>
+            <div role="group" aria-label="Hosted AI">
+              <p className="stamp tone-muted">Hosted AI</p>
               {hostedModels.length ? hostedModels.map(renderModel) : (
-                <p className="text-muted">The catalog did not return a hosted model.</p>
+                <p className="text-muted">No hosted AI models are available.</p>
               )}
             </div>
           )}
         </fieldset>
       ) : <p className="text-muted">Ask an admin to change models.</p>}
-      {!hosted && <p className="text-muted">Hosted ZDR is unconfigured.</p>}
+      {!hosted && <p className="text-muted">Hosted AI is not set up.</p>}
       {select.isPending && <p role="status" className="text-muted">Changing model…</p>}
       {select.isError && (
         <p role="alert" className="text-critical">
@@ -167,7 +167,7 @@ function AppearanceSection() {
         Appearance
       </h2>
       <p className="mt-2 text-[13px] text-muted">
-        Gray uses cool graphite paper. Dark is the night desk. Your choice is saved in this browser.
+        Choose a light, gray, or dark theme. Your choice is saved in this browser.
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         {THEME_OPTIONS.map((option) => (
@@ -207,10 +207,10 @@ function DeskLayoutSection() {
       setNote(null);
     } catch (err) {
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-        setNote("Pairing is saved in this browser until the API stores it per user.");
+        setNote("Split view layout is saved in this browser.");
         return;
       }
-      setNote(err instanceof ApiError ? err.detail : "Could not save the pairing.");
+      setNote(err instanceof ApiError ? err.detail : "Could not save the layout.");
     }
   }
 
@@ -232,11 +232,11 @@ function DeskLayoutSection() {
   return (
     <section aria-labelledby="settings-layout" className="border-t border-line pt-4">
       <h2 id="settings-layout" className="stamp mark-hairline tone-muted">
-        Desk layout
+        Split view
       </h2>
       <p className="mt-2 max-w-prose text-[13px] leading-snug text-muted">
-        Split puts two desk surfaces side by side. Choose your own pairing. An
-        admin can also set a default pairing for you.
+        Show two pages side by side. Choose which pages appear on the left and
+        right, or use the default set by your admin.
       </p>
       <label className="mt-3 flex items-start gap-2 text-[13px] text-ink">
         <input
@@ -245,7 +245,7 @@ function DeskLayoutSection() {
           checked={splitOn}
           onChange={(event) => onSplit(event.target.checked)}
         />
-        <span>Use split view on Queue, Dashboard, and Import</span>
+        <span>Use split view on Work Queue, Dashboard, and Import</span>
       </label>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         {(["left", "right"] as const).map((side) => (
@@ -328,8 +328,8 @@ function NotificationsSection() {
         Notifications
       </h2>
       <p className="mt-2 max-w-prose text-[13px] leading-snug text-muted">
-        In-app toasts are always on. They stay at the corner of the desk for a few
-        seconds and do not include claim details.
+        In-app alerts are always on. They appear briefly in the corner and never
+        include claim details.
       </p>
       <label className="mt-3 flex items-start gap-2 text-[13px] text-ink">
         <input
@@ -360,9 +360,9 @@ function SessionSection() {
         Session
       </h2>
       <p className="mt-2 max-w-prose text-[13px] leading-snug text-muted">
-        After a quiet period the desk asks if you are still here, then signs out.
-        Signing back in returns you to the last queue, dashboard, or claim. This
-        browser does not keep notes or patient names for that restore.
+        After a period of inactivity, you will be asked if you are still here
+        before being signed out. Signing back in returns you to your last page
+        without saving notes or patient names in this browser.
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         {(["work", "test"] as const).map((id) => (
@@ -378,14 +378,13 @@ function SessionSection() {
                 : "border-line bg-canvas text-muted hover:text-ink",
             ].join(" ")}
           >
-            {id === "work" ? "30 minutes" : "1 minute test"}
+            {id === "work" ? "30 minutes" : "1 minute (test)"}
           </button>
         ))}
       </div>
       <p className="mt-2 text-[12px] text-dim">
-        Warning countdown is {IDLE_TIMING[pace].warnMs / 1000}s after{" "}
-        {IDLE_TIMING[pace].label.replace(" (desk test)", "")} of no pointer, key,
-        or touch activity.
+        You get a {IDLE_TIMING[pace].warnMs / 1000}-second warning after{" "}
+        {IDLE_TIMING[pace].label.replace(" (test)", "")} of inactivity.
       </p>
     </section>
   );
@@ -404,11 +403,11 @@ function PlanSection() {
   return (
     <section aria-labelledby="settings-plan" className="border-t border-line pt-4">
       <h2 id="settings-plan" className="stamp mark-hairline tone-muted">
-        Software
+        Demo mode
       </h2>
       <p className="mt-2 max-w-prose text-[13px] leading-snug text-muted">
-        Desk is the walkthrough. Recovery is the full product shape for this
-        demo. There is no payment step.
+        Standard mode includes the core claims workflow. Full demo mode unlocks
+        all features with no payment required.
       </p>
       {operations ? (
         <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -418,10 +417,10 @@ function PlanSection() {
             disabled={upgrade.isPending}
             onClick={() => upgrade.mutate()}
           >
-            {upgrade.isPending ? "Upgrading…" : "Upgrade to Recovery"}
+            {upgrade.isPending ? "Enabling…" : "Enable full demo mode"}
           </button>
           {upgrade.isSuccess ? (
-            <span className="stamp tone-ok">Recovery</span>
+            <span className="stamp tone-ok">Full demo enabled</span>
           ) : null}
           {upgrade.error instanceof ApiError ? (
             <p className="text-[12px] text-warn">{upgrade.error.detail}</p>
@@ -429,7 +428,7 @@ function PlanSection() {
         </div>
       ) : (
         <p className="mt-3 text-[13px] text-muted">
-          Ask an admin if you need Recovery features or a higher rank.
+          Ask an admin if you need additional features or role permissions.
         </p>
       )}
     </section>
@@ -443,7 +442,7 @@ export function SettingsPage() {
   return (
     <div className="mx-auto max-w-xl space-y-4">
       <header>
-        <p className="kicker">Desk</p>
+        <p className="kicker">Account</p>
         <h1 className="mt-1 text-lg font-semibold tracking-tight text-ink">Settings</h1>
       </header>
       <AppearanceSection />
@@ -453,7 +452,7 @@ export function SettingsPage() {
       <PlanSection />
       <section aria-labelledby="settings-local-ai" className="border-t border-line pt-4">
         <h2 id="settings-local-ai" className="stamp mark-hairline tone-muted">
-          Local AI
+          AI settings
         </h2>
         <div className="mt-3">
           <LocalRuntimeChip manualWarmup={operations} />

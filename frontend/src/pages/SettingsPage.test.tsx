@@ -92,7 +92,7 @@ describe("SettingsPage", () => {
     installFetch("admin");
     renderSettings();
 
-    expect(await screen.findByText("Model catalog is not on this API yet")).toBeInTheDocument();
+    expect(await screen.findByText("AI model list is not available yet.")).toBeInTheDocument();
     expect(screen.queryByRole("radio")).not.toBeInTheDocument();
   });
 
@@ -102,7 +102,7 @@ describe("SettingsPage", () => {
 
     expect(await screen.findByText("Compact")).toBeInTheDocument();
     expect(screen.getByText("Ask an admin to change models.")).toBeInTheDocument();
-    expect(screen.getByText("Hosted ZDR is unconfigured.")).toBeInTheDocument();
+    expect(screen.getByText("Hosted AI is not set up.")).toBeInTheDocument();
     expect(screen.queryByRole("radio")).not.toBeInTheDocument();
     expect(select).not.toHaveBeenCalled();
   });
@@ -112,18 +112,18 @@ describe("SettingsPage", () => {
     renderSettings(50);
 
     const work = await screen.findByRole("radio", { name: "qwen:7b" });
-    expect(screen.getByText(/May exceed this GPU’s VRAM/)).toBeInTheDocument();
+    expect(screen.getByText(/May exceed this server’s GPU memory/)).toBeInTheDocument();
     fireEvent.click(work);
     await waitFor(() => expect(work).toBeChecked());
     expect(select).toHaveBeenLastCalledWith({ provider: "local", model: "qwen:7b" });
-    expect(await screen.findByText("Runtime model qwen:7b")).toBeInTheDocument();
+    expect(await screen.findByText("Model: qwen:7b")).toBeInTheDocument();
 
     const hosted = screen.getByRole("radio", { name: "hosted-summary" });
     fireEvent.click(hosted);
     await waitFor(() => expect(hosted).toBeChecked());
     expect(select).toHaveBeenLastCalledWith({ provider: "zdr", model: "hosted-summary" });
-    expect(await screen.findByText("Runtime model hosted-summary")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Warm up" })).not.toBeInTheDocument();
+    expect(await screen.findByText("Model: hosted-summary")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start model" })).not.toBeInTheDocument();
   });
 
   it("keeps Warm up off the claims desk and asks for desktop alerts only from the checkbox", async () => {
@@ -141,13 +141,13 @@ describe("SettingsPage", () => {
 
     expect(await screen.findByRole("heading", { name: "Appearance" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Gray" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Desk layout" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Split view" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Notifications" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Local AI" })).toBeInTheDocument();
-    expect(await screen.findByText("Local AI cold")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Warm up" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "AI settings" })).toBeInTheDocument();
+    expect(await screen.findByText("Local AI idle")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start model" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Example GPU/i)).not.toBeInTheDocument();
-    expect(screen.getByText(/in-app toasts are always on/i)).toBeInTheDocument();
+    expect(screen.getByText(/in-app alerts are always on/i)).toBeInTheDocument();
     expect(requestPermission).not.toHaveBeenCalled();
 
     fireEvent.click(
@@ -174,7 +174,7 @@ describe("SettingsPage", () => {
 
     renderSettings();
 
-    expect(await screen.findByRole("button", { name: "Warm up" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Start model" })).toBeInTheDocument();
     expect(
       screen.getByText("Desktop notifications are blocked in this browser."),
     ).toBeInTheDocument();

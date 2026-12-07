@@ -156,7 +156,7 @@ export function DashboardPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="kicker">Cash desk</p>
+          <p className="kicker">Overview</p>
           <h1 className="text-xl font-semibold tracking-tight text-ink">
             Recovery Dashboard
           </h1>
@@ -293,7 +293,7 @@ export function DashboardPage() {
       {(byHospital.length > 0 || byPayer.length > 0) && (
         <CollapseSection
           id="dashboard-top-pairings"
-          title="Top pairings"
+          title="Top hospitals & payers"
           defaultOpen
           className="border border-line bg-surface px-4 py-3"
         >

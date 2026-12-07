@@ -283,8 +283,8 @@ export function AppLayout() {
               <button
                 type="button"
                 aria-pressed={splitOn}
-                aria-label="Split desk"
-                title="Side-by-side desk (Queue, Dashboard, or Import)"
+                aria-label="Split view"
+                title="Show two pages side by side (Work Queue, Dashboard, or Import)"
                 onClick={toggleSplit}
                 className={[
                   "inline-flex min-h-11 min-w-11 items-center justify-center gap-1 px-2 text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",

@@ -107,7 +107,7 @@ export function LoginPage() {
 
       <main className="login-panel">
         <div className="mb-8 flex items-start justify-between gap-3">
-          <h2 className="text-lg font-semibold text-ink">Sign in to the claims desk</h2>
+          <h2 className="text-lg font-semibold text-ink">Sign in</h2>
           <ThemeToggle />
         </div>
 
