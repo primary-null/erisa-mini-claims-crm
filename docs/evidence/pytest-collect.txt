@@ -1,1 +1,1 @@
-144 tests collected in 0.30s
+282 tests collected in 0.97s
