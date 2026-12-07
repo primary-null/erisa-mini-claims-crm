@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthProvider } from "./context/AuthContext";
@@ -12,7 +11,6 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { ImportPage } from "./pages/ImportPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { AdminPage } from "./pages/AdminPage";
-import { hydrateQueryClient, subscribeQueryClient } from "./lib/queryPersist";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -24,14 +22,14 @@ const queryClient = new QueryClient({
   },
 });
 
-hydrateQueryClient(queryClient);
+try {
+  // Remove claim data left in browser storage by older versions.
+  window.localStorage.removeItem("erisa-query-cache");
+} catch {
+  // Browser storage may be unavailable.
+}
 
 export function App() {
-  useEffect(() => {
-    const unsubscribe = subscribeQueryClient(queryClient);
-    return unsubscribe;
-  }, []);
-
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
