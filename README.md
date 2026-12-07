@@ -47,6 +47,7 @@ Optional extras on top of the required workflow. A fresh install works without c
 - **Hosted zero-data-retention AI.** A second OpenAI-compatible endpoint (`LLM_ZDR_*`) for teams without a local GPU. Off unless all three variables are set, and HTTPS only.
 - **Reach the payer from a claim.** Click-to-call and SMS behind a small provider interface. The default `stub` provider makes no network calls and only logs the Call or Chat activity; Twilio is opt-in with `COMMS_PROVIDER=twilio`.
 - **Analyst shortcuts.** A command palette (`Ctrl/Cmd+K`) and `g` shortcuts, pinned claims, an optional split view (two pages side by side, off by default), and idle sign-out after 30 minutes that returns you to the same page without keeping notes or patient names in the browser.
+- **In-app guide.** On first sign-in the desk offers a two-minute guided tour; take it, postpone it to the next sign-in, or skip it. Each page opens one tip the first time you visit, and `?` icons explain the rest on demand. The **Help** menu replays the tour, reopens the page's tip and lists tips & tricks. Progress is saved per user, so it follows you to another browser.
 
 ## How it was built
 
@@ -195,6 +196,8 @@ Sign in with the seeded analyst account:
 
 - Email: `k.nguyen@erisarecovery.com`
 - Password: `AnalystDemo!1`
+
+The first sign-in offers a short guided tour. Skip it if you'd rather follow this walkthrough; it stays in the **Help** menu.
 
 ### D. Inspect Work Queue views
 
