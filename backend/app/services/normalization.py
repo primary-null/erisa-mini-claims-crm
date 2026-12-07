@@ -1,7 +1,7 @@
 """Domain normalization, parsing, and flag calculation helpers."""
 
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 import hashlib
 import re
 
@@ -64,6 +64,7 @@ SENTINEL_CUTOFF_DATE = date(2000, 1, 1)
 # Largest accepted amount: $100 billion. Anything bigger is a garbage cell, and values
 # beyond a signed 64-bit integer cannot even be stored in SQLite.
 MAX_ABS_AMOUNT_CENTS = 10**13
+_MAX_ABS_AMOUNT_DOLLARS = Decimal(MAX_ABS_AMOUNT_CENTS).scaleb(-2)
 
 # Plain digits, or US thousands groups of exactly three (``1,234.56``, ``12,345``).
 _PLAIN_AMOUNT = re.compile(r"\d+(\.\d*)?|\.\d+")
@@ -311,12 +312,15 @@ def parse_currency_cents(raw: str) -> int:
         raise ValueError(f"Invalid currency amount: {raw!r}") from exc
     if not amount.is_finite():
         raise ValueError(f"Non-finite currency amount: {raw!r}")
-    # Check the raw value before rounding: a huge cell would overflow decimal precision,
-    # and $100,000,000,000.004 must not round down into range.
-    if amount * 100 > MAX_ABS_AMOUNT_CENTS:
+    # Compare the value as written against the ceiling. Decimal comparison is exact, while
+    # arithmetic rounds to the context precision, so $100,000,000,000.00000000000000001
+    # must be compared before any multiplication or rounding.
+    if amount > _MAX_ABS_AMOUNT_DOLLARS:
         raise ValueError(f"Currency amount out of range: {raw!r}")
     try:
-        cents = int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        with localcontext() as ctx:
+            ctx.prec = max(28, len(cleaned) + 4)
+            cents = int(amount.scaleb(2).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     except InvalidOperation as exc:
         raise ValueError(f"Invalid currency amount: {raw!r}") from exc
     return -cents if negative else cents
