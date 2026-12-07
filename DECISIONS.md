@@ -67,7 +67,7 @@ A full audit of the 4 sample CSVs (`accounts.csv`: 8 rows, `claims.csv`: 65 rows
   - `H08/3550469`: status `Paid`, `$0.00` matched payments -> `PAID_WITHOUT_PAYMENT`. Excluded from `view=today` and `view=closed`, and routed to `view=exceptions`.
   - `H01/7657979`: status `Appealed`, `$45,194.37` paid == `$45,194.37` expected -> `FULLY_PAID_STILL_OPEN`.
   - `H03/4275786`: status `Denied - Final`, `$2,150.00` paid -> `PAYMENT_ON_FINAL_DENIAL`.
-- **Rule**: Status is workflow state; cash truth comes strictly from matched `payments`. `Paid` claims with matched cash and `$0` remaining owed (or `Denied - Final`) belong to `view=closed`; `Paid` claims with remaining owed (`PAID_WITH_REMAINING_BALANCE`) remain in `view=today` (or `view=expired` if past deadline) and `view=exceptions`. Flags are recomputed on import, payment reconciliation, and status updates.
+- **Rule**: Status is workflow state; cash truth comes strictly from matched `payments`. `Paid` claims with matched cash and `$0` remaining owed (or `Denied - Final`) belong to `view=closed`; `Paid` claims with remaining owed (`PAID_WITH_REMAINING_BALANCE`) remain in `view=today` (or `view=expired` if past deadline) and `view=exceptions`. Flags are recomputed on import, payment reconciliation, and status updates. `PAID_WITHOUT_PAYMENT` means `Paid` with `$0.00` **or less** in net matched cash, so a claim whose attached reversal leaves it net negative is flagged too, and marking it `Paid` needs the same cash acknowledgment.
 
 ### 1.11 Activity Type/Text Mismatch, PHI, and Prompt Injection
 - **Evidence**:
@@ -102,9 +102,19 @@ The sample is clean compared with what a weekly hospital feed can send. `backend
 - **Attaching a held payment** never silently turns it into verified cash:
   - `NEGATIVE_PAYMENT`, `ZERO_PAYMENT`, `MISSING_PAYMENT_REFERENCE`: the analyst must tick an explicit confirmation (`confirm_held=true`). The flag stays on the payment because it still describes the remittance, and it keeps the row out of auto-reconciliation if it is ever detached.
   - `INVALID_PAYMENT_DATE`: the analyst must enter the real payment date. It replaces the placeholder and the flag is removed, so cash lands in the right month.
-  - `PAYMENT_REFERENCE_CONFLICT`: cannot be attached (409). Fix the source file and re-import.
+  - `PAYMENT_REFERENCE_CONFLICT`: cannot be attached (409), and re-sending the same reference does not clear it. If the row repeats the first payment, dismiss it as a confirmed duplicate. If it is a separate payment, dismiss it and have the payer re-send it under its own reference.
+  - `AMBIGUOUS_PAYMENT_CORRECTION`: attach with confirmation (`confirm_held=true`) or dismiss (see corrected re-sends below).
+- **Corrected re-sends** update the original row instead of adding cash. A later clean row that fills in exactly what an earlier held row was missing is applied to that row in place, and the cash is counted once:
+  - `MISSING_PAYMENT_REFERENCE`: same account, claim, amount, and date, and the new row has a reference.
+  - `INVALID_PAYMENT_DATE`: same account, claim, amount, and reference, and the new row has a real date. This also finds a row an analyst already attached with a typed-in date.
+  - The flag is cleared and the import identity recomputed. The row keeps its matched or attached state; an unattached row that is now clean is matched by the normal reconciliation. Each correction writes a `PAYMENT_CORRECTED_BY_RESEND` issue and a `payment.corrected_by_resend` audit entry, and counts in `payments_corrected`.
+  - Never applied: rows in the same file, dismissed rows, a row held for both a blank reference and a bad date, or a filled-in reference that another payment already uses (that stays a conflict hold).
+  - If more than one earlier row fits, nothing is changed and the new row is held as `AMBIGUOUS_PAYMENT_CORRECTION` for an analyst.
+- **Dismissing a duplicate**: an analyst can dismiss any held row as a confirmed duplicate with a written reason (and optionally the id of the payment it repeats). It is audited (`payment.dismiss_duplicate`), drops out of the quarantine list and totals and out of reconciliation, never counts as cash, and cannot be attached. An identical re-send of it is still skipped.
   - The `payment.manual_attach` audit entry records the reason, the hold flags, the flags acknowledged, and any flag cleared (with the placeholder and real dates).
-- **The one payment rejection**: an unparseable amount (`abc`, `Infinity`) has no cash value to hold. The row is rejected with `INVALID_PAYMENT_AMOUNT` (severity `error`), and the issue quotes the raw cell so the sender can correct and re-send it.
+- **Amounts**: commas are accepted only as US thousands separators in groups of three (`1,234.56`). A decimal comma such as `12,34` is invalid rather than read as `$1,234.00`, and anything above $100,000,000,000.00 in absolute value is invalid. On a claim that is `INVALID_AMOUNT`.
+- **Far-future denial dates**: a `denial_received_date` whose 180-day deadline would fall past `9999-12-31` is treated as a bad date (`MISSING_OR_INVALID_DENIAL_RECEIVED_DATE`, no deadline), not a crash.
+- **The one payment rejection**: an unparseable or out-of-range amount (`abc`, `Infinity`, `12,34`) has no cash value to hold. The row is rejected with `INVALID_PAYMENT_AMOUNT` (severity `error`), and the issue quotes the raw cell so the sender can correct and re-send it.
 - **Issue text**: raw cell values in issue messages are trimmed and capped at 40 characters. Directory-import errors never include server paths.
 
 ---
