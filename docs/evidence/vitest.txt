@@ -1,2 +1,2 @@
-Test Files  23 passed (23)
-Tests  82 passed (82)
+Test Files  24 passed (24)
+Tests  86 passed (86)
