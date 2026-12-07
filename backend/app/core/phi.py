@@ -4,9 +4,9 @@ import re
 
 # Patterns matching PHI identifiers and sensitive personal details
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    # Member IDs like MBR-472823
+    # Member IDs like MBR-000000
     (re.compile(r"\bMBR-[A-Za-z0-9-]+\b", re.IGNORECASE), "[REDACTED_MEMBER_ID]"),
-    # Patient refs like PT-81019
+    # Patient refs like PT-00000
     (re.compile(r"\bPT-[A-Za-z0-9-]+\b", re.IGNORECASE), "[REDACTED_PATIENT_REF]"),
     # SSNs like 123-45-6789
     (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[REDACTED_SSN]"),

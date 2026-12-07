@@ -61,28 +61,46 @@ The desk also **uses** AI: any OpenAI-compatible Chat Completions server (Ollama
 
 ## Quickstart (Backend from Empty DB)
 
+Requires Python 3.12+ and Node.js 22.12+ (tested on Node 24).
+
+Create and activate the virtual environment for your shell:
+
 ```bash
+# macOS / Linux
 cd backend
-python -m venv .venv
-# Windows PowerShell: .\.venv\Scripts\Activate.ps1
-# macOS/Linux: source .venv/bin/activate
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+```powershell
+# Windows PowerShell
+cd backend
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+Then, with the venv active (`python` now points at it on every platform):
+
+```bash
 pip install -e ".[dev]"
 
 # Initialize SQLite schema via Alembic
 alembic upgrade head
 
-# Import sample CSVs from ../data/ (also creates the demo users if missing)
-python -m app.cli import-dir ../data
-# Demo users only, without importing data (idempotent):
-# python -m app.cli seed-demo-users
+# Import sample CSVs from ../data/ and create the demo accounts
+python -m app.cli import-dir ../data --with-demo-users
 
 # Start API server on http://127.0.0.1:8000
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
+A plain `python -m app.cli import-dir <dir>` (no flag) imports files only and never creates
+accounts, so routine weekly imports cannot add the publicly documented demo logins.
+`python -m app.cli seed-demo-users` creates the demo accounts on their own (idempotent).
+
 ### Demo Credentials (Seeded)
 The API does not create accounts at startup and has no public sign-up. These three
-accounts exist after `python -m app.cli import-dir ../data` or `python -m app.cli seed-demo-users`.
+accounts exist after `python -m app.cli import-dir ../data --with-demo-users` or `python -m app.cli seed-demo-users`.
 Sign-in is limited to 5 failed attempts per email and address per 15 minutes (then HTTP 429).
 
 - **Analyst**: `k.nguyen@erisarecovery.com` / `AnalystDemo!1`
@@ -110,7 +128,7 @@ npm run dev
 Open http://localhost:5173 (Vite typically binds `localhost`, not `127.0.0.1`). Vite proxies `/api` and `/health` to the FastAPI process above. Sign-in uses an HttpOnly `SameSite=Lax` cookie (`credentials: 'include'`); the JWT is never stored in `localStorage`.
 
 ### Frontend / Vite Proxy Note
-If you change ports, keep the proxy (or `VITE_API_BASE_URL`) pointed at the FastAPI host so cookies still flow on the same browser origin.
+If you change ports, edit the `/api` and `/health` proxy targets in `frontend/vite.config.ts` to the new FastAPI address and keep using the Vite URL in the browser. The proxy keeps the API on the same origin as the page, so the sign-in cookie flows without CORS. Leave `VITE_API_BASE_URL` unset for local runs.
 
 ## Running Tests
 
@@ -160,7 +178,7 @@ Sample CSVs live in `data/` at the repo root and must not be edited. Load them u
 - **CLI (from `backend/`, before sign-in)**:
   ```bash
   cd backend
-  python -m app.cli import-dir ../data
+  python -m app.cli import-dir ../data --with-demo-users
   ```
 - **UI (after sign-in)**: Open **Import** (`/import`; page heading **Import Data**) and either click **Import Sample Data** or upload `accounts.csv`, `claims.csv`, `payments.csv`, and `activities.csv` from `data/`. Files are classified by filename keywords (`accounts`, `claims`, `payments`, `activities`) or unique required CSV headers.
 
@@ -189,7 +207,7 @@ Note `H08/3550469`: its CSV status is `Paid` with `$0.00` in matched cash, so it
 Open hospital `H04`, claim `7738390`:
 
 - Status is `In Review` and **Verified Paid** is `$0.00`.
-- Its activity notes contain PHI (`PT-81019`, DOB, member ID) and a prompt-injection line attempting to mark the claim paid in full.
+- Its activity notes contain synthetic PHI (a patient reference, date of birth, and member ID) and a prompt-injection line attempting to mark the claim paid in full.
 - **AI Claim Summary** is a read-only history brief built from allowlisted ledger facts, relative `status_history`, and activity types. Call-note text, claim numbers, patient identifiers, and exact calendar dates are not sent to the model. The page always shows status and cash from the database; verified cash remains `$0.00`.
 - The `$2,780.55` remittance `PMT-243161` belongs to `H04/7837256`, a different claim (and is deduplicated across 3 rows in `payments.csv`).
 
@@ -215,9 +233,9 @@ Open **Dashboard** (`/dashboard`):
 
 ### I. Optional local AI
 
-Set these environment variables before starting the backend to enable the claim summary and dashboard narrative. The example uses a local Ollama server.
+Put these lines in a `.env` file (repo root or `backend/`; start from `.env.example`) before starting the backend to enable the claim summary and dashboard narrative. The example uses a local Ollama server.
 
-```bash
+```dotenv
 LLM_BASE_URL=http://localhost:11434/v1
 LLM_MODEL=llama3.1
 LLM_API_KEY=not-needed-for-local

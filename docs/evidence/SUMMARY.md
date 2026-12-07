@@ -4,7 +4,7 @@ Captured from a local clone-and-run. No host paths, cookies, or API keys.
 
 | Check | Result |
 |---|---|
-| `npx tsc --noEmit` (frontend) | exit 0 |
+| `npm run typecheck` (frontend, `tsc -b --noEmit`) | exit 0 |
 | `npx vitest run` (frontend) | 23 files passed, 82 tests passed |
 | `pytest --collect-only -q` (backend) | 282 tests collected |
 | `pytest -q` (backend) | 282 passed |
