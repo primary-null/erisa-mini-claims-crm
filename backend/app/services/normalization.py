@@ -44,6 +44,8 @@ PAYMENT_HOLD_FLAGS = frozenset(
         "NEGATIVE_PAYMENT",
         "ZERO_PAYMENT",
         "PAYMENT_REFERENCE_CONFLICT",
+        # Looks like a corrected re-send of more than one earlier row; an analyst decides.
+        "AMBIGUOUS_PAYMENT_CORRECTION",
     }
 )
 

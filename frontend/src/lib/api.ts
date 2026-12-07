@@ -1261,13 +1261,17 @@ function normalizeImportResult(
   const paymentsCounts: ImportEntityCounts = hasFlatSummary
     ? {
         inserted: asNumber(countsRec.payments_matched, 0),
-        updated: asNumber(countsRec.payments_reconciled, 0),
+        // Reconciled rows and earlier rows corrected in place by a re-send.
+        updated:
+          asNumber(countsRec.payments_reconciled, 0) +
+          asNumber(countsRec.payments_corrected, 0),
         skipped: asNumber(countsRec.payments_skipped_duplicate, 0),
         quarantined: asNumber(countsRec.payments_unmatched, 0),
         processed:
           asNumber(countsRec.payments_matched, 0) +
           asNumber(countsRec.payments_unmatched, 0) +
-          asNumber(countsRec.payments_skipped_duplicate, 0),
+          asNumber(countsRec.payments_skipped_duplicate, 0) +
+          asNumber(countsRec.payments_corrected, 0),
       }
     : normalizeEntityCounts(countsRec.payments);
 

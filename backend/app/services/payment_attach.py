@@ -17,7 +17,12 @@ ALREADY_DISMISSED_DETAIL = "Payment was dismissed as a duplicate."
 PAYMENT_CHANGED_DETAIL = "Payment was changed by someone else. Refresh and retry."
 
 # Hold flags an analyst may attach past after confirming the row is real cash activity.
-CONFIRMABLE_HOLD_FLAGS = ("NEGATIVE_PAYMENT", "ZERO_PAYMENT", "MISSING_PAYMENT_REFERENCE")
+CONFIRMABLE_HOLD_FLAGS = (
+    "NEGATIVE_PAYMENT",
+    "ZERO_PAYMENT",
+    "MISSING_PAYMENT_REFERENCE",
+    "AMBIGUOUS_PAYMENT_CORRECTION",
+)
 # The imported date was a placeholder; the analyst must supply the real one.
 DATE_HOLD_FLAG = "INVALID_PAYMENT_DATE"
 # Never attachable: the reference already exists with different details.
@@ -27,6 +32,9 @@ _CONFIRM_REASONS = {
     "NEGATIVE_PAYMENT": "it is a negative amount (reversal or recoupment)",
     "ZERO_PAYMENT": "it is a $0.00 payment",
     "MISSING_PAYMENT_REFERENCE": "it has no payment reference",
+    "AMBIGUOUS_PAYMENT_CORRECTION": (
+        "it may be a corrected re-send of more than one earlier payment"
+    ),
 }
 
 CONFLICT_DETAIL = (

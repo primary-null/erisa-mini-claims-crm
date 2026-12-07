@@ -770,11 +770,13 @@ def _import_claims(
 _PAYMENT_HOLD_MESSAGES = {
     "INVALID_PAYMENT_DATE": (
         "Unparseable payment_date {raw_date}; payment held unmatched with the import date "
-        "as a placeholder until an analyst reviews it."
+        "as a placeholder until an analyst reviews it. A re-send of this row with a "
+        "readable date updates it in place."
     ),
     "MISSING_PAYMENT_REFERENCE": (
         "Blank payment reference; payment held unmatched (no reference to deduplicate on) "
-        "until an analyst reviews it."
+        "until an analyst reviews it. A re-send of this row with the reference filled in "
+        "updates it in place."
     ),
     "NEGATIVE_PAYMENT": (
         "Negative amount (reversal or recoupment); held unmatched and excluded from verified "
@@ -782,6 +784,161 @@ _PAYMENT_HOLD_MESSAGES = {
     ),
     "ZERO_PAYMENT": "$0.00 payment held unmatched and excluded from verified cash.",
 }
+
+
+# A clean row that could be a corrected re-send of more than one earlier held row is
+# itself held with this flag; an analyst decides (see _correction_candidates).
+AMBIGUOUS_CORRECTION_FLAG = "AMBIGUOUS_PAYMENT_CORRECTION"
+
+
+def _stored_date_was_placeholder(payment: Payment) -> bool:
+    """True when the stored payment_date is not a date the file sent.
+
+    Either the row is still held for an unreadable date, or an analyst attached it and
+    typed the real date in. In both cases its import identity still carries the raw
+    unreadable cell, so it no longer matches the identity of its stored fields.
+    """
+    if "INVALID_PAYMENT_DATE" in (payment.data_quality_flags or []):
+        return True
+    if not payment.source_key or not payment.reference_normalized:
+        return False
+    return payment.source_key != payment_source_key(
+        reference_normalized=payment.reference_normalized,
+        account_id=payment.account_id,
+        normalized_claim_number=payment.normalized_claim_number,
+        amount_cents=payment.amount_cents,
+        date_key=payment.payment_date.isoformat(),
+    )
+
+
+def _correction_candidates(
+    db: Session,
+    batch: ImportBatch,
+    *,
+    account_id: str,
+    norm_cn: str,
+    norm_ref: str,
+    amount_cents: int,
+    payment_date: date | None,
+) -> list[tuple[Payment, str]]:
+    """Earlier held (or held, then attached) rows this clean row could be a correction of.
+
+    A correction fills in exactly what the hold flag said was missing, and nothing else
+    differs:
+
+    - ``MISSING_PAYMENT_REFERENCE``: same account, claim, amount and date; the earlier
+      row's reference is blank and this row has one.
+    - ``INVALID_PAYMENT_DATE``: same account, claim, amount and reference; the earlier
+      row's date was unreadable and this row's date is real.
+
+    Rows from this same file, and rows dismissed as duplicates, are never candidates.
+    Returns (payment, flag cured) pairs.
+    """
+    if not norm_ref or payment_date is None:
+        return []
+    account_key = normalize_account_id(account_id)
+    base = select(Payment).where(
+        Payment.normalized_claim_number == norm_cn,
+        Payment.amount_cents == amount_cents,
+        Payment.dismissed_at.is_(None),
+        or_(Payment.import_batch_id.is_(None), Payment.import_batch_id != batch.id),
+    ).execution_options(populate_existing=True)  # attach state may have changed since load
+    found: list[tuple[Payment, str]] = []
+    for payment in db.scalars(
+        base.where(Payment.reference_normalized == "", Payment.payment_date == payment_date)
+        .order_by(Payment.id)
+    ):
+        flags = payment.data_quality_flags or []
+        if (
+            normalize_account_id(payment.account_id) == account_key
+            and "MISSING_PAYMENT_REFERENCE" in flags
+            and "INVALID_PAYMENT_DATE" not in flags
+        ):
+            found.append((payment, "MISSING_PAYMENT_REFERENCE"))
+    for payment in db.scalars(
+        base.where(Payment.reference_normalized == norm_ref).order_by(Payment.id)
+    ):
+        if normalize_account_id(payment.account_id) == account_key and (
+            _stored_date_was_placeholder(payment)
+        ):
+            found.append((payment, "INVALID_PAYMENT_DATE"))
+    return found
+
+
+def _apply_payment_correction(
+    db: Session,
+    batch: ImportBatch,
+    payment: Payment,
+    cured_flag: str,
+    *,
+    raw_ref: str,
+    norm_ref: str,
+    payment_date: date,
+    source_key: str,
+    file_name: str,
+    row_num: int,
+    entity_key: str,
+) -> None:
+    """Fill in the cured field on the original row, keeping its matched/attached state."""
+    previous_key = payment.source_key
+    details: dict = {
+        "payment_id": payment.id,
+        "import_batch_id": batch.id,
+        "cured_flag": cured_flag,
+        "account_id": payment.account_id,
+        "normalized_claim_number": payment.normalized_claim_number,
+        "amount_cents": payment.amount_cents,
+        "attached_claim_id": payment.claim_id,
+        "previous_source_key": previous_key,
+        "source_key": source_key,
+    }
+    if cured_flag == "MISSING_PAYMENT_REFERENCE":
+        payment.reference_raw = raw_ref
+        payment.reference_normalized = norm_ref
+        details["reference_normalized"] = norm_ref
+        change = f"reference filled in as {norm_ref}"
+    else:
+        previous_date = payment.payment_date
+        payment.payment_date = payment_date
+        details["reference_normalized"] = norm_ref
+        details["previous_payment_date"] = previous_date.isoformat()
+        details["payment_date"] = payment_date.isoformat()
+        change = f"payment_date set to {payment_date.isoformat()}"
+        if previous_date != payment_date:
+            change += f" (was {previous_date.isoformat()})"
+    payment.source_key = source_key
+    payment.data_quality_flags = [
+        f for f in (payment.data_quality_flags or []) if f != cured_flag
+    ]
+    flag_modified(payment, "data_quality_flags")
+    db.flush()
+
+    state = (
+        "it stays attached to its claim, so the cash is counted once"
+        if payment.claim_id is not None and not payment.is_unmatched
+        else "it is still unmatched"
+    )
+    _add_issue(
+        db,
+        batch=batch,
+        file_name=file_name,
+        row_number=row_num,
+        severity="info",
+        code="PAYMENT_CORRECTED_BY_RESEND",
+        entity_key=entity_key,
+        message=(
+            f"Re-sent row corrects earlier payment #{payment.id} ({cured_flag} cleared, "
+            f"{change}); no new payment was created and {state}."
+        ),
+    )
+    record_audit_log(
+        db,
+        user_id=batch.triggered_by_user_id,
+        action="payment.corrected_by_resend",
+        entity_type="payment",
+        entity_id=payment.id,
+        details=details,
+    )
 
 
 def _import_payments(
@@ -887,6 +1044,57 @@ def _import_payments(
             summary["payments_skipped_duplicate"] += 1
             continue
 
+        # A re-send that fills in what an earlier held row was missing updates that row.
+        ambiguous_message = None
+        candidates = _correction_candidates(
+            db,
+            batch,
+            account_id=account_id,
+            norm_cn=norm_cn,
+            norm_ref=norm_ref,
+            amount_cents=amount_cents,
+            payment_date=payment_date,
+        )
+        if len(candidates) == 1:
+            original, cured_flag = candidates[0]
+            # Filling in a blank reference must not collide with another payment that
+            # already carries it; that case is left to the conflict hold below.
+            reference_taken = cured_flag == "MISSING_PAYMENT_REFERENCE" and (
+                db.scalar(
+                    select(Payment.id).where(
+                        Payment.reference_normalized == norm_ref, Payment.id != original.id
+                    )
+                )
+                is not None
+            )
+            if not reference_taken:
+                _apply_payment_correction(
+                    db,
+                    batch,
+                    original,
+                    cured_flag,
+                    raw_ref=raw_ref,
+                    norm_ref=norm_ref,
+                    payment_date=payment_date,
+                    source_key=source_key,
+                    file_name=file_name,
+                    row_num=row_num,
+                    entity_key=entity_key,
+                )
+                summary["payments_corrected"] += 1
+                if original.claim_id is not None and not original.is_unmatched:
+                    touched_claim_ids.add(original.claim_id)
+                continue
+        elif len(candidates) > 1:
+            hold_flags.append(AMBIGUOUS_CORRECTION_FLAG)
+            ids = ", ".join(f"#{p.id}" for p, _ in candidates)
+            ambiguous_message = (
+                f"This row could be a corrected re-send of more than one earlier payment "
+                f"({ids}); none was changed and this row is held unmatched. If it repeats "
+                "one of them, dismiss it as a confirmed duplicate; if it is a separate "
+                "payment, attach it."
+            )
+
         conflict_message = None
         if norm_ref:
             prior = db.scalar(
@@ -958,11 +1166,12 @@ def _import_payments(
         db.flush()
 
         for flag in hold_flags:
-            message = (
-                conflict_message
-                if flag == "PAYMENT_REFERENCE_CONFLICT"
-                else _PAYMENT_HOLD_MESSAGES[flag].format(raw_date=_cell(raw_date))
-            )
+            if flag == "PAYMENT_REFERENCE_CONFLICT":
+                message = conflict_message
+            elif flag == AMBIGUOUS_CORRECTION_FLAG:
+                message = ambiguous_message
+            else:
+                message = _PAYMENT_HOLD_MESSAGES[flag].format(raw_date=_cell(raw_date))
             _add_issue(
                 db,
                 batch=batch,
@@ -1241,6 +1450,7 @@ def import_csv_inputs(
         "payments_skipped_duplicate": 0,
         "payments_rejected": 0,
         "payments_reconciled": 0,
+        "payments_corrected": 0,
         "activities_inserted": 0,
         "activities_skipped_duplicate": 0,
         "activities_skipped_error": 0,

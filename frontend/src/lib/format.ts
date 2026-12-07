@@ -176,6 +176,10 @@ const FLAG_LABELS: Record<
     label: "Reference already imported with different details",
     severity: "error",
   },
+  ambiguous_payment_correction: {
+    label: "May be a corrected re-send of more than one earlier payment",
+    severity: "warning",
+  },
 };
 
 export const NO_MATCHING_CLAIM_REASON =
