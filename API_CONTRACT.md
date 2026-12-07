@@ -61,7 +61,7 @@ Money is integer cents in JSON (`*_cents`). Frontend formats USD.
 
 - Natural key `(account_id, normalized_claim_number)`
 - Normalize claim numbers: `strip().upper()`; if all digits, `lstrip('0') or '0'`
-- Payment `reference_normalized` unique
+- Payment `source_key` unique (reference plus a hash of account, claim, amount and date). The same reference with different details is stored and held as `PAYMENT_REFERENCE_CONFLICT`.
 - Paid money = matched payments only
 - Appeal deadline = `denial_received_date + 180 days`; sentinel dates `< 2000-01-01` or blank → NULL + flag
 - Work Today sort: urgent (0–30d) → missing deadline (by remaining owed) → standard (>30d). Work Today includes open claims and `Paid` claims with remaining owed (non-expired); Expired window is a separate view; Closed is `Paid` with matched cash and `$0` remaining, or `Denied - Final`.

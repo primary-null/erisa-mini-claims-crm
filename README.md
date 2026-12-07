@@ -230,11 +230,11 @@ cd backend
 pytest -v
 ```
 
-Runs the backend test suite (**144** tests; see [docs/evidence](docs/evidence/SUMMARY.md)). Coverage includes ingestion, deduplication, payment matching/quarantine, dashboard month filtering and exact cents, work-queue sorting, reopen guardrails, directory-import path confinement, unseen weekly CSV row isolation, PHI/prompt-injection boundaries, click-to-call/SMS stub, E.164 validation, Twilio signature checks, `X-Request-ID`, claim status `version` / 409, unmatched-payment attach, local Ollama runtime/warmup, and warmup-then-generate.
+Runs the backend test suite (current counts in [docs/evidence](docs/evidence/SUMMARY.md)). Coverage includes ingestion, deduplication, payment matching/quarantine, dashboard month filtering and exact cents, work-queue sorting, reopen guardrails, directory-import path confinement, an unseen weekly batch of dirty files (case, dash and date variants, held payments, reference conflicts), PHI/prompt-injection boundaries, click-to-call/SMS stub, E.164 validation, Twilio signature checks, `X-Request-ID`, claim status `version` / 409, unmatched-payment attach, local Ollama runtime/warmup, warmup-then-generate, login throttling, and business-time-zone deadlines.
 
 ```bash
 cd frontend
 npm test
 ```
 
-Vitest covers flag labels and field stamps, DeadlineBadge Closed parity, theme helpers, the Denied-Final reopen modal, Reach payer, command palette, idle timeout, session restore, pins, Local AI chip/notify, query persist, Settings, and warmup-then-generate (`npm test`: **20 files / 78 tests**).
+Vitest covers flag labels and field stamps, DeadlineBadge Closed parity, theme helpers, the Denied-Final reopen modal, Reach payer, command palette, idle timeout, session restore, pins, Local AI chip/notify, Settings, AI error display, the sign-in page, and warmup-then-generate (`npm test`; counts in [docs/evidence](docs/evidence/SUMMARY.md)).
