@@ -21,6 +21,9 @@ from app.services.llm_target import LlmTarget, env_local_target
 logger = logging.getLogger(__name__)
 
 _USD_IN_TEXT = re.compile(r"\$[\d,]+(?:\.\d{2})?")
+_DISPLAY_ALIAS = re.compile(r"\b(?:Hospital|Payer) [0-9]+\b", re.IGNORECASE)
+_CLAIM_HOSPITAL_ALIAS = "Hospital 1"
+_CLAIM_PAYER_ALIAS = "Payer 1"
 _PAID_AS_STATUS = re.compile(
     r"\b(?:is|as|marked|status)\s+Paid\b|\bPaid\s+(?:in\s+full|status|claim)\b",
     re.IGNORECASE,
@@ -84,8 +87,8 @@ def _allowlisted_claim_facts(detail: ClaimDetailOut) -> dict:
     for act in detail.activities:
         type_counts[act.type] = type_counts.get(act.type, 0) + 1
     return {
-        "hospital_name": detail.account.hospital_name,
-        "payer_name": detail.payer.name if detail.payer else "Unknown Payer",
+        "hospital_name": _CLAIM_HOSPITAL_ALIAS,
+        "payer_name": _CLAIM_PAYER_ALIAS if detail.payer else "Unknown Payer",
         "verified_status": detail.status,
         "billed_amount_usd": _format_usd(detail.billed_amount_cents),
         "expected_amount_usd": _format_usd(detail.expected_amount_cents),
@@ -207,7 +210,8 @@ def build_claim_prompt_messages(detail: ClaimDetailOut) -> list[dict[str, str]]:
         "(relative days_ago only). Do not request or assume patient identifiers, claim numbers, "
         "exact calendar dates, or call-note text. Those stay local.\n"
         "4. Respond in JSON with keys: summary (string), bullets (array of strings), next_steps (array of strings). "
-        "Only use dollar amounts copied from verified_claim_facts."
+        "Only use dollar amounts copied from verified_claim_facts. "
+        "Copy hospital and payer aliases exactly when referring to them."
     )
 
     user_prompt = (
@@ -222,8 +226,16 @@ def build_claim_prompt_messages(detail: ClaimDetailOut) -> list[dict[str, str]]:
     ]
 
 
-def build_dashboard_prompt_messages(dashboard: DashboardRecoveryOut) -> list[dict[str, str]]:
-    """Construct PHI-free prompt messages from aggregate recovery metrics."""
+def _build_dashboard_prompt(
+    dashboard: DashboardRecoveryOut,
+) -> tuple[list[dict[str, str]], dict[str, str]]:
+    """Construct aggregate prompt messages and a local map of their display aliases."""
+    hospitals = {f"Hospital {i}": h for i, h in enumerate(dashboard.by_hospital, start=1)}
+    payers = {f"Payer {i}": p for i, p in enumerate(dashboard.by_payer, start=1)}
+    aliases = {
+        **{alias: hospital.hospital_name for alias, hospital in hospitals.items()},
+        **{alias: payer.payer_name for alias, payer in payers.items()},
+    }
     verified_metrics = {
         "selected_month": dashboard.month,
         "total_matched_recovered_usd": _format_usd(dashboard.total_matched_recovered_cents),
@@ -240,20 +252,19 @@ def build_dashboard_prompt_messages(dashboard: DashboardRecoveryOut) -> list[dic
         ],
         "by_hospital": [
             {
-                "account_id": h.account_id,
-                "hospital_name": h.hospital_name,
+                "hospital_name": alias,
                 "amount_usd": _format_usd(h.amount_cents),
                 "payment_count": h.payment_count,
             }
-            for h in dashboard.by_hospital
+            for alias, h in hospitals.items()
         ],
         "by_payer": [
             {
-                "payer_name": p.payer_name,
+                "payer_name": alias,
                 "amount_usd": _format_usd(p.amount_cents),
                 "payment_count": p.payment_count,
             }
-            for p in dashboard.by_payer
+            for alias, p in payers.items()
         ],
         "unmatched_quarantine": {
             "count": dashboard.unmatched_quarantine.count,
@@ -265,15 +276,17 @@ def build_dashboard_prompt_messages(dashboard: DashboardRecoveryOut) -> list[dic
         "You are a read-only ERISA recovery operations analyst.\n"
         "Summarize the verified financial recovery metrics provided inside <verified_dashboard_facts>. "
         "Keep unmatched quarantined payments distinct from verified matched recovery. "
-        "Respond in JSON with keys: narrative (string), highlights (array of strings)."
+        "Respond in JSON with keys: narrative (string), highlights (array of strings). "
+        "Copy hospital and payer aliases exactly when referring to them."
     )
     user_prompt = (
         f"<verified_dashboard_facts>\n{json.dumps(verified_metrics, indent=2)}\n</verified_dashboard_facts>"
     )
-    return [
+    messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
+    return messages, aliases
 
 
 def call_chat_completions(
@@ -397,9 +410,12 @@ def _model_text_list(value: object) -> list[str]:
     return [item for item in value if isinstance(item, str) and item.strip()]
 
 
-def _clean_model_text(text: str) -> str:
+def _clean_model_text(text: str, aliases: dict[str, str]) -> str:
     # JSON decoders can accept escaped lone surrogates that cannot be sent as UTF-8.
-    return scrub_phi(text.strip().encode("utf-8", errors="replace").decode("utf-8"))
+    cleaned = scrub_phi(text.strip().encode("utf-8", errors="replace").decode("utf-8"))
+    # Display labels can contain dollar signs or PHI-like text, so restore them after
+    # checking model-generated amounts and scrubbing model-generated text.
+    return _DISPLAY_ALIAS.sub(lambda match: aliases.get(match[0].title(), match[0]), cleaned)
 
 
 def generate_claim_ai_summary(
@@ -425,9 +441,12 @@ def generate_claim_ai_summary(
     ):
         summary, bullets, next_steps = _fallback_claim_summary(detail)
     else:
-        summary = _clean_model_text(summary)
-        bullets = [_clean_model_text(item) for item in bullets]
-        next_steps = [_clean_model_text(item) for item in next_steps]
+        aliases = {_CLAIM_HOSPITAL_ALIAS: detail.account.hospital_name}
+        if detail.payer:
+            aliases[_CLAIM_PAYER_ALIAS] = detail.payer.name
+        summary = _clean_model_text(summary, aliases)
+        bullets = [_clean_model_text(item, aliases) for item in bullets]
+        next_steps = [_clean_model_text(item, aliases) for item in next_steps]
 
     return ClaimAiSummaryOut(
         claim_id=detail.id,
@@ -454,7 +473,7 @@ def generate_dashboard_ai_narrative(
 ) -> DashboardAiNarrativeOut:
     """Build PHI-free dashboard prompt, query LLM, and return read-only executive narrative."""
     active = target or env_local_target(settings)
-    messages = build_dashboard_prompt_messages(dashboard)
+    messages, aliases = _build_dashboard_prompt(dashboard)
     raw = call_chat_completions(
         messages, settings=settings, http_client=http_client, target=active
     )
@@ -467,8 +486,8 @@ def generate_dashboard_ai_narrative(
     ):
         narrative, highlights = _fallback_dashboard_narrative(dashboard)
     else:
-        narrative = _clean_model_text(narrative)
-        highlights = [_clean_model_text(item) for item in highlights]
+        narrative = _clean_model_text(narrative, aliases)
+        highlights = [_clean_model_text(item, aliases) for item in highlights]
 
     return DashboardAiNarrativeOut(
         month=dashboard.month,

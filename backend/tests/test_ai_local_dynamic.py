@@ -16,6 +16,7 @@ from app.models.audit import AuditLog
 from app.models.claim import Claim
 from app.models.llm import LlmDeskChoice
 from app.services import ai_service, local_runtime
+from app.services.dashboard import compute_recovery_dashboard
 from app.services.importer import import_directory
 from app.services.llm_target import set_llm_desk_choice
 from app.services.local_runtime import clear_runtime_cache
@@ -227,6 +228,57 @@ def test_chat_handles_unexpected_completion_shapes(
         assert claim.json()["next_steps"] == claim_steps
         assert dashboard.json()["narrative"] == "Recovery is steady."
         assert dashboard.json()["highlights"] == dashboard_highlights
+
+
+@pytest.mark.parametrize("invented_amount", [False, True])
+def test_chat_uses_local_display_aliases(
+    auth_client, db, local_settings, h04_claim_id, monkeypatch, invented_amount
+):
+    claim = db.get(Claim, h04_claim_id)
+    hospital_name = "Mercy PT-99999"
+    payer_name = "Example Health MBR-123456 $8.88"
+    claim.account.hospital_name = hospital_name
+    claim.payer.name = payer_name
+    db.commit()
+
+    dashboard = compute_recovery_dashboard(db, month="2026-11", calendar_month="2026-11")
+    hospital_index = next(i for i, row in enumerate(dashboard.by_hospital) if row.hospital_name == hospital_name)
+    payer_index = next(i for i, row in enumerate(dashboard.by_payer) if row.payer_name == payer_name)
+    suffix = " for $987,654,321.99" if invented_amount else ""
+
+    def handler(request):
+        raw = request.content.decode("utf-8")
+        assert hospital_name not in raw and payer_name not in raw
+        assert "PT-99999" not in raw and "MBR-123456" not in raw
+        messages = json.loads(raw)["messages"]
+        facts = json.loads(messages[1]["content"].split(">\n", 1)[1].split("\n</", 1)[0])
+        if "operations analyst" in messages[0]["content"]:
+            hospital = facts["by_hospital"][hospital_index]["hospital_name"]
+            payer = facts["by_payer"][payer_index]["payer_name"]
+            assert hospital == f"Hospital {hospital_index + 1}"
+            assert payer == f"Payer {payer_index + 1}"
+            return _chat_ok({"narrative": f"{hospital} worked with {payer}{suffix}.", "highlights": [payer]})
+        assert facts["hospital_name"] == "Hospital 1"
+        assert facts["payer_name"] == "Payer 1"
+        return _chat_ok({
+            "summary": f"Hospital 1 worked with Payer 1{suffix}.",
+            "bullets": ["Hospital 1"],
+            "next_steps": ["Follow up with Payer 1."],
+        })
+
+    _patch_httpx(monkeypatch, handler)
+    summary = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
+    narrative = auth_client.post("/api/dashboard/ai-narrative", json={"month": "2026-11"})
+    assert summary.status_code == narrative.status_code == 200
+    if invented_amount:
+        assert summary.json()["summary"].startswith("Workflow status is In Review")
+        assert narrative.json()["narrative"].startswith("Matched recoveries total")
+    else:
+        expected = f"{hospital_name} worked with {payer_name}."
+        assert summary.json()["summary"] == narrative.json()["narrative"] == expected
+        assert summary.json()["bullets"] == [hospital_name]
+        assert summary.json()["next_steps"] == [f"Follow up with {payer_name}."]
+        assert narrative.json()["highlights"] == [payer_name]
 
 
 @pytest.mark.parametrize("status", [400, 404])
