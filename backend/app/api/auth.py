@@ -1,6 +1,8 @@
 """Authentication endpoints."""
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from functools import lru_cache
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -15,10 +17,10 @@ from app.schemas.auth import (
     DeskPlanOut,
     LoginRequest,
     MeUpdate,
-    RegisterRequest,
     UserOut,
 )
 from app.services.audit import record_audit_log
+from app.services.login_throttle import LoginThrottle
 from app.services.llm_alloc import (
     LlmAllocError,
     alloc_out_for_user,
@@ -28,6 +30,18 @@ from app.services.llm_alloc import (
 from app.services.desk_policy import get_plan_payload
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+
+@lru_cache
+def _dummy_password_hash() -> str:
+    """Valid Argon2 hash verified when the email is unknown, so timing does not reveal it."""
+    return hash_password("not-a-real-password")
+
+
+def _client_key(request: Request) -> str:
+    # Direct peer address only: X-Forwarded-For is client-controlled and would let an
+    # attacker mint a fresh throttle bucket per request.
+    return request.client.host if request.client else "unknown"
 
 
 def _plan_out(db: Session) -> DeskPlanOut:
@@ -56,19 +70,41 @@ def auth_envelope(user: User, db: Session) -> AuthResponse:
 @router.post("/login", response_model=AuthResponse)
 def login(
     payload: LoginRequest,
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuthResponse:
-    """Authenticate user with Argon2 password check and issue HttpOnly JWT cookie."""
+    """Authenticate user with Argon2 password check and issue HttpOnly JWT cookie.
+
+    After 5 failed attempts for the same email from the same address within 15
+    minutes, further attempts get 429 until the window passes.
+    """
+    throttle: LoginThrottle = request.app.state.login_throttle
     normalized_email = payload.email.strip().lower()
+    client = _client_key(request)
+
+    retry_after = throttle.retry_after(normalized_email, client)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed sign-in attempts. Try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     user = db.scalar(select(User).where(User.email == normalized_email, User.is_active.is_(True)))
-    if user is None or not verify_password(payload.password, user.password_hash):
+    # Always run one Argon2 verification, even for an unknown email.
+    password_ok = verify_password(
+        payload.password, user.password_hash if user is not None else _dummy_password_hash()
+    )
+    if user is None or not password_ok:
+        throttle.record_failure(normalized_email, client)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
 
+    throttle.reset(normalized_email, client)
     issue_session_cookie(response, user, settings)
     record_audit_log(
         db,
@@ -79,48 +115,6 @@ def login(
         details={"role": user.role},
     )
     db.commit()
-    return auth_envelope(user, db)
-
-
-@router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
-def register(
-    payload: RegisterRequest,
-    response: Response,
-    db: Session = Depends(get_db),
-    settings: Settings = Depends(get_settings),
-) -> AuthResponse:
-    """Create an analyst desk account and sign them in."""
-    email = payload.email.strip().lower()
-    name = payload.full_name.strip()
-    if not name:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Name is required.")
-    existing = db.scalar(select(User).where(User.email == email))
-    if existing is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="An account with that email already exists.",
-        )
-
-    user = User(
-        email=email,
-        full_name=name,
-        role="analyst",
-        password_hash=hash_password(payload.password),
-        is_active=True,
-    )
-    db.add(user)
-    db.flush()
-    issue_session_cookie(response, user, settings)
-    record_audit_log(
-        db,
-        user_id=user.id,
-        action="auth.register",
-        entity_type="user",
-        entity_id=user.id,
-        details={"role": user.role},
-    )
-    db.commit()
-    db.refresh(user)
     return auth_envelope(user, db)
 
 

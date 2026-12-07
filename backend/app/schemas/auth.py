@@ -16,14 +16,6 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=255)
 
 
-class RegisterRequest(BaseModel):
-    """Self-serve analyst account for the local demo."""
-
-    email: str = Field(min_length=3, max_length=255)
-    password: str = Field(min_length=8, max_length=255)
-    full_name: str = Field(min_length=1, max_length=255)
-
-
 class DeskPlanOut(BaseModel):
     """Software plan for this local CRM. Recovery is the paid-shape tier."""
 
@@ -98,7 +90,7 @@ class MeUpdate(BaseModel):
 
 
 class AuthResponse(BaseModel):
-    """Login, register, and /me response envelope."""
+    """Login and /me response envelope."""
 
     user: UserOut
     plan: DeskPlanOut

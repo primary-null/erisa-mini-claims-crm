@@ -16,6 +16,7 @@ from app.api.local import router as local_router
 from app.api.payments import router as payments_router
 from app.core.config import check_jwt_secret, get_settings
 from app.middleware.request_id import RequestIDMiddleware
+from app.services.login_throttle import LoginThrottle
 
 
 def create_app() -> FastAPI:
@@ -25,6 +26,7 @@ def create_app() -> FastAPI:
     # No lifespan DB work: starting the API never writes to the database. Demo users
     # come from `python -m app.cli import-dir ../data` or `seed-demo-users`.
     app = FastAPI(title=settings.app_name, version="0.1.0")
+    app.state.login_throttle = LoginThrottle()
 
     app.add_middleware(
         CORSMiddleware,
