@@ -62,14 +62,20 @@ pip install -e ".[dev]"
 # Initialize SQLite schema via Alembic
 alembic upgrade head
 
-# Import sample CSVs from ../data/ (also seeds demo users idempotently)
+# Import sample CSVs from ../data/ (also creates the demo users if missing)
 python -m app.cli import-dir ../data
+# Demo users only, without importing data (idempotent):
+# python -m app.cli seed-demo-users
 
 # Start API server on http://127.0.0.1:8000
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 ### Demo Credentials (Seeded)
+The API does not create accounts at startup and has no public sign-up. These three
+accounts exist after `python -m app.cli import-dir ../data` or `python -m app.cli seed-demo-users`.
+Sign-in is limited to 5 failed attempts per email and address per 15 minutes (then HTTP 429).
+
 - **Analyst**: `k.nguyen@erisarecovery.com` / `AnalystDemo!1`
 - **Analyst**: `m.chen@erisarecovery.com` / `AnalystDemo!1`
 - **Admin**: `admin@erisarecovery.com` / `AdminDemo!1`
@@ -77,7 +83,8 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ### Environment Variables
 Copy `.env.example` (or `backend/.env.example`) to `.env` if customizing settings:
 - `DATABASE_URL` (default `sqlite:///./erisa_crm.db`)
-- `JWT_SECRET_KEY` (the example placeholder is for local demo only; the API logs a warning with it and refuses to start when `COOKIE_SECURE=true`)
+- `JWT_SECRET_KEY` (leave blank for local demo: the API generates a random per-process key and logs a warning, so sessions reset on restart. Set your own with `python -c "import secrets; print(secrets.token_urlsafe(48))"` to keep sessions across restarts)
+- `BUSINESS_TZ` (default `America/Chicago`; the zone that decides "today" and whether an appeal deadline has passed)
 - `LLM_BASE_URL` (e.g. `http://localhost:11434/v1` for Ollama)
 - `LLM_MODEL` (e.g. `llama3.2` after `ollama pull llama3.2`). Any OpenAI-compatible Chat Completions model name your server actually serves is valid. `llama3.1` also works if you have pulled it; copying `llama3.1` into `.env` on a machine that only has `llama3.2` returns a model-not-found error from Ollama.
 - `LLM_API_KEY` (never returned by `/health` or any API endpoint)
@@ -102,6 +109,9 @@ If you change ports, keep the proxy (or `VITE_API_BASE_URL`) pointed at the Fast
 cd backend
 pytest -v
 ```
+
+The suite uses throwaway databases and points `DATABASE_URL` at a scratch path that it
+asserts is never created, so running it does not touch your `erisa_crm.db`.
 
 ```bash
 cd frontend
