@@ -195,12 +195,12 @@ Sign in with the seeded analyst account:
 
 Review the four Work Queue tabs:
 
-- **Work Today**: open claims and `Paid` claims with remaining owed (when not past deadline), sorted by urgent appeal deadlines (0–30 days), then missing/invalid dates by remaining balance, then standard timelines (>30 days).
+- **Work Today**: open claims and `Paid` claims with remaining owed (when not past deadline), sorted by urgent appeal deadlines (0–30 days), then missing/invalid dates by remaining balance, then standard timelines (>30 days), then `Appealed` claims by remaining balance. Once the appeal is filed its filing deadline is met, so an `Appealed` claim is never urgent or expired.
 - **Data Exceptions**: claims with data-quality flags (missing/sentinel denial dates, impossible date order, blank payers, or status/cash mismatches).
-- **Expired Window**: open (or `Paid` with remaining owed) claims whose 180-day appeal window has elapsed.
+- **Expired Window**: open (or `Paid` with remaining owed) claims whose 180-day appeal window elapsed before an appeal was filed. `In Review` counts as not yet filed.
 - **Closed / Resolved**: claims finalized as `Paid` with matched cash and `$0.00` remaining owed, or `Denied - Final`. `Paid` with remaining owed stays on **Work Today** (or **Expired Window** if past deadline) and **Data Exceptions**.
 
-Note `H08/3550469`: its CSV status is `Paid` with `$0.00` in matched cash, so it is flagged `PAID_WITHOUT_PAYMENT` and routed to **Data Exceptions**, not **Work Today** or **Closed / Resolved**.
+Note `H08/3550469`: its CSV status is `Paid` with `$0.00` in matched cash (a net negative after a reversal is treated the same way), so it is flagged `PAID_WITHOUT_PAYMENT` and routed to **Data Exceptions**, not **Work Today** or **Closed / Resolved**.
 
 ### E. Verify PHI redaction, prompt-injection isolation, and claim identity (`H04/7738390`)
 
