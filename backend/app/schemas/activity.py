@@ -3,10 +3,15 @@
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 ActivityTypeLiteral = Literal["Call", "Email", "Chat", "Note"]
+
+
+def _strip_note(value):
+    """Trim before the length check so a whitespace-only note is 422, not an empty note."""
+    return value.strip() if isinstance(value, str) else value
 
 
 class ActivityCreate(BaseModel):
@@ -16,6 +21,8 @@ class ActivityCreate(BaseModel):
     note: str = Field(min_length=1, max_length=5000)
     activity_date: date | None = None
 
+    _trim_note = field_validator("note", mode="before")(_strip_note)
+
 
 class ActivityUpdate(BaseModel):
     """Payload for editing an activity (creates an ActivityRevision)."""
@@ -24,6 +31,8 @@ class ActivityUpdate(BaseModel):
     note: str | None = Field(default=None, min_length=1, max_length=5000)
     activity_date: date | None = None
     edit_reason: str | None = Field(default=None, max_length=512)
+
+    _trim_note = field_validator("note", mode="before")(_strip_note)
 
 
 class ActivityRevisionOut(BaseModel):

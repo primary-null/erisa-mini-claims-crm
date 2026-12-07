@@ -37,7 +37,7 @@ def create_claim_activity(
         author_name=current_user.full_name,
         activity_date=payload.activity_date or today,
         type=payload.type,
-        note=payload.note.strip(),
+        note=payload.note,
         source="manual",
         source_fingerprint=None,
     )
@@ -80,7 +80,7 @@ def update_activity(
         raise HTTPException(status_code=404, detail="Activity not found")
 
     new_type = payload.type if payload.type is not None else activity.type
-    new_note = payload.note.strip() if payload.note is not None else activity.note
+    new_note = payload.note if payload.note is not None else activity.note
     new_date = payload.activity_date if payload.activity_date is not None else activity.activity_date
 
     if (
