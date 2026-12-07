@@ -57,7 +57,11 @@ def _validate_e164(value: str | None, *, required: bool) -> str | None:
 
 
 class CallRequest(BaseModel):
-    """Start a click-to-call: ring ``from_e164`` (analyst desk), then dial ``to_e164``."""
+    """Start a click-to-call: ring ``from_e164`` (analyst desk), then dial ``to_e164``.
+
+    ``from_e164`` is the analyst's own phone (the first leg), not the caller ID; the
+    number the provider shows is always ``TWILIO_FROM_E164``.
+    """
 
     to_e164: str
     from_e164: str | None = None
@@ -74,21 +78,19 @@ class CallRequest(BaseModel):
 
 
 class SmsRequest(BaseModel):
-    """Send an SMS to ``to_e164``; the body is stored on the Chat activity note."""
+    """Send an SMS to ``to_e164``; the body is stored on the Chat activity note.
+
+    There is deliberately no sender field. The sender is always ``TWILIO_FROM_E164``
+    (or the stub default); a ``from_e164`` in the request body is ignored.
+    """
 
     to_e164: str
     body: str = Field(max_length=SMS_MAX_LENGTH)
-    from_e164: str | None = None
 
     @field_validator("to_e164", mode="before")
     @classmethod
     def _to(cls, value):
         return _validate_e164(value, required=True)
-
-    @field_validator("from_e164", mode="before")
-    @classmethod
-    def _from(cls, value):
-        return _validate_e164(value, required=False)
 
     @field_validator("body")
     @classmethod
@@ -301,7 +303,8 @@ def send_sms(
 ) -> CommsActionOut:
     """Send an SMS and log a ``Chat`` activity whose note holds the body."""
     claim = _require_claim(db, claim_id)
-    from_e164 = payload.from_e164 or _default_from(settings)
+    # Sender comes from server config only, never from the client.
+    from_e164 = _default_from(settings)
 
     result = port.send_sms(
         from_e164=from_e164,

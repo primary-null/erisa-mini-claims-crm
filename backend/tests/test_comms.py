@@ -511,3 +511,48 @@ def test_voice_twiml_requires_signature(client, twilio_settings):
     bad_to_url = f"{PUBLIC_BASE}/api/comms/twilio/voice/twiml?to=555-0199"
     bad_to = _signed_post(client, bad_to_url, params)
     assert bad_to.status_code == 422
+
+
+# -- SMS sender is server-config only ----------------------------------------------
+
+
+def test_sms_ignores_client_supplied_sender_with_twilio(
+    auth_client, app_instance, db, claim_id, twilio_settings
+):
+    captured: list[httpx.Request] = []
+    adapter = TwilioAdapter(
+        account_sid=twilio_settings.twilio_account_sid,
+        auth_token=TEST_AUTH_TOKEN,
+        from_e164=twilio_settings.twilio_from_e164,
+        public_base_url=PUBLIC_BASE,
+        client=_mock_twilio(captured, 201, {"sid": "SMsender1", "status": "queued"}),
+    )
+    app_instance.dependency_overrides[get_comms_port_dependency] = lambda: adapter
+
+    resp = auth_client.post(
+        f"/api/claims/{claim_id}/comms/sms",
+        json={"to_e164": PAYER, "body": "hi", "from_e164": "+19995550123"},
+    )
+    assert resp.status_code == 201, resp.text
+    sent = parse_qs(captured[0].content.decode())
+    assert sent["From"] == [twilio_settings.twilio_from_e164]
+    assert "+19995550123" not in captured[0].content.decode().replace("%2B", "+")
+
+    db.expire_all()
+    event = db.scalar(select(CommsEvent).where(CommsEvent.provider_sid == "SMsender1"))
+    assert event.e164_from == twilio_settings.twilio_from_e164
+
+
+def test_stub_sms_uses_configured_sender_not_client_value(
+    auth_client, db, claim_id, stub_settings, no_network
+):
+    configured = stub_settings.model_copy(update={"twilio_from_e164": "+15555550177"})
+    auth_client.app.dependency_overrides[get_settings] = lambda: configured
+    resp = auth_client.post(
+        f"/api/claims/{claim_id}/comms/sms",
+        json={"to_e164": PAYER, "body": "hello", "from_e164": DESK},
+    )
+    assert resp.status_code == 201, resp.text
+    db.expire_all()
+    event = db.get(CommsEvent, resp.json()["comms_event_id"])
+    assert event.e164_from == "+15555550177"
