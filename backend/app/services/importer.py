@@ -365,14 +365,30 @@ class _RowFlags:
         )
 
 
-def _optional_date(row: dict[str, str], column: str, flag_code: str, rf: _RowFlags) -> date | None:
-    """Parse a non-key date cell; garbage becomes NULL plus a flag instead of dropping the row."""
+def _optional_date(
+    row: dict[str, str],
+    column: str,
+    flag_code: str,
+    rf: _RowFlags,
+    *,
+    stored: date | None = None,
+    updating: bool = False,
+) -> date | None:
+    """Parse a non-key date cell; garbage is flagged instead of dropping the row.
+
+    A new claim stores NULL for a blank or garbage cell. An update keeps the stored date
+    when the new cell is blank or garbage, so a later file can never erase a known date.
+    """
     raw = row[column]
     try:
-        return parse_date_flexible(raw)
+        parsed = parse_date_flexible(raw)
     except ValueError:
-        rf.flag(flag_code, f"Unparseable {column} {_cell(raw)}; stored as blank and flagged.")
-        return None
+        kept = "kept the stored value" if updating else "stored as blank"
+        rf.flag(flag_code, f"Unparseable {column} {_cell(raw)}; {kept} and flagged.")
+        return stored if updating else None
+    if parsed is None and updating:
+        return stored
+    return parsed
 
 
 def _optional_amount(row: dict[str, str], column: str, rf: _RowFlags) -> int | None:
@@ -535,17 +551,53 @@ def _import_claims(
             )
             source_created_at = UNDATED_CLAIM_VERSION
 
-        # --- Non-key fields: bad cells become NULL (or keep the stored value) plus a flag.
-        dos = _optional_date(row, "date_of_service", "INVALID_DATE_OF_SERVICE", rf)
-        denial_date = _optional_date(row, "denial_date", "INVALID_DENIAL_DATE", rf)
-        next_follow_up = _optional_date(row, "next_follow_up", "INVALID_NEXT_FOLLOW_UP", rf)
-        denial_received_date, appeal_deadline, invalid_drd = evaluate_denial_received_and_deadline(
-            row["denial_received_date"]
+        # --- Non-key fields: bad cells are flagged. A new claim stores NULL; an update keeps
+        # the stored value, so a blank or garbage cell in a later file never erases a date.
+        updating = existing is not None
+        dos = _optional_date(
+            row,
+            "date_of_service",
+            "INVALID_DATE_OF_SERVICE",
+            rf,
+            stored=existing.date_of_service if updating else None,
+            updating=updating,
         )
-        if invalid_drd:
+        denial_date = _optional_date(
+            row,
+            "denial_date",
+            "INVALID_DENIAL_DATE",
+            rf,
+            stored=existing.denial_date if updating else None,
+            updating=updating,
+        )
+        next_follow_up = _optional_date(
+            row,
+            "next_follow_up",
+            "INVALID_NEXT_FOLLOW_UP",
+            rf,
+            stored=existing.next_follow_up if updating else None,
+            updating=updating,
+        )
+        raw_drd = row["denial_received_date"]
+        denial_received_date, appeal_deadline, invalid_drd = evaluate_denial_received_and_deadline(
+            raw_drd
+        )
+        if invalid_drd and updating and existing.denial_received_date is not None:
+            # Keep the stored date and recompute the deadline from it. A blank cell is not
+            # flagged; a garbage or sentinel cell is.
+            denial_received_date, appeal_deadline, _ = evaluate_denial_received_and_deadline(
+                existing.denial_received_date.isoformat()
+            )
+            if raw_drd.strip():
+                rf.flag(
+                    "MISSING_OR_INVALID_DENIAL_RECEIVED_DATE",
+                    f"Unparseable or sentinel denial_received_date ({_cell(raw_drd)}); "
+                    "kept the stored value and flagged.",
+                )
+        elif invalid_drd:
             rf.flag(
                 "MISSING_OR_INVALID_DENIAL_RECEIVED_DATE",
-                f"Blank or sentinel denial_received_date ({_cell(row['denial_received_date'])}); "
+                f"Blank or sentinel denial_received_date ({_cell(raw_drd)}); "
                 "appeal_deadline set to NULL.",
             )
         billed_cents = _optional_amount(row, "billed_amount", rf)
