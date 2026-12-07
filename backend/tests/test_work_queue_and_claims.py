@@ -174,3 +174,11 @@ def test_claim_detail_denied_final_reopen_and_activity_revisions(auth_client, db
         assert not contains_phi(serialized)
         assert "patient_ref" not in (log.details or {})
         assert "note" not in (log.details or {})
+
+    injection_claim = db.scalar(
+        select(Claim).where(Claim.account_id == "H04", Claim.normalized_claim_number == "7738390")
+    )
+    timeline = auth_client.get(f"/api/claims/{injection_claim.id}").json()
+    activity_dates = [row["activity_date"] for row in timeline["activities"]]
+    assert activity_dates == sorted(activity_dates)
+    assert len(activity_dates) >= 2

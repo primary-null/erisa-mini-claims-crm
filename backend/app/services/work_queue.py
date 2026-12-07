@@ -99,7 +99,6 @@ def query_work_queue(
                     account.hospital_name,
                     claim.raw_claim_number,
                     claim.normalized_claim_number,
-                    claim.patient_ref,
                     payer_name,
                     claim.denial_reason,
                 ]
@@ -198,8 +197,13 @@ def get_claim_detail(db: Session, claim_id: int, *, today: date) -> ClaimDetailO
     if claim is None:
         return None
 
-    matched_payments = [p for p in claim.payments if not p.is_unmatched]
+    matched_payments = sorted(
+        [p for p in claim.payments if not p.is_unmatched],
+        key=lambda p: (p.payment_date, p.id),
+    )
     paid_cents = sum(p.amount_cents for p in matched_payments)
+    activities = sorted(claim.activities, key=lambda a: (a.activity_date, a.id))
+    status_history = sorted(claim.status_history, key=lambda h: (h.changed_at, h.id))
     remaining_cents = max(0, claim.expected_amount_cents - paid_cents)
     days_until = (
         (claim.appeal_deadline - today).days if claim.appeal_deadline is not None else None
@@ -248,7 +252,7 @@ def get_claim_detail(db: Session, claim_id: int, *, today: date) -> ClaimDetailO
                 updated_at=a.updated_at,
                 revisions=[ActivityRevisionOut.model_validate(r) for r in a.revisions],
             )
-            for a in claim.activities
+            for a in activities
         ],
-        status_history=[ClaimStatusHistoryOut.model_validate(h) for h in claim.status_history],
+        status_history=[ClaimStatusHistoryOut.model_validate(h) for h in status_history],
     )

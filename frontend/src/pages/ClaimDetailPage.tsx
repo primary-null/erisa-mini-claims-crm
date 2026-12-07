@@ -166,6 +166,17 @@ export function ClaimDetailPage() {
       return;
     }
 
+    if (
+      nextStatus === 'Paid' &&
+      claimQuery.data &&
+      claimQuery.data.paid_amount_cents === 0
+    ) {
+      const confirmed = window.confirm(
+        'Verified payments on this claim are $0.00. A claim is paid only when payer money arrives, not when a status or call note says it will. Mark as Paid anyway?'
+      );
+      if (!confirmed) return;
+    }
+
     statusMutation.mutate({ status: nextStatus });
   }
 

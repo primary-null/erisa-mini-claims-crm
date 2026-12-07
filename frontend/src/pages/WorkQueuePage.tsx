@@ -705,9 +705,6 @@ function ClaimRow({
           >
             #{claim.normalized_claim_number}
           </Link>
-          {claim.patient_ref && (
-            <span className="text-xs text-slate-400">· {claim.patient_ref}</span>
-          )}
         </div>
         {claim.denial_reason && (
           <div className="mt-0.5 text-xs text-slate-500">
