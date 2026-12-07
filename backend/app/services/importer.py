@@ -1136,6 +1136,15 @@ def _import_payments(
                     "this row and have the payer re-send it under its own reference; "
                     "re-sending the same reference does not clear this hold."
                 )
+                if AMBIGUOUS_CORRECTION_FLAG in hold_flags:
+                    # A conflict row cannot be attached, so the "attach it if separate"
+                    # advice would be wrong. Fold the possible duplicate into this message.
+                    hold_flags.remove(AMBIGUOUS_CORRECTION_FLAG)
+                    ids = ", ".join(f"#{p.id}" for p, _ in candidates)
+                    conflict_message += (
+                        f" It may also repeat earlier payment {ids}, which has the same "
+                        "account, claim, and amount."
+                    )
 
         claim = None
         if not usable_cn:

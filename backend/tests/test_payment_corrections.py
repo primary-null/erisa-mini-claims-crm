@@ -207,10 +207,14 @@ def test_filled_reference_already_used_elsewhere_is_held_as_conflict(db):
     assert week3.summary["payments_conflicts"] == 1
     payments = _payments(db)
     assert payments[1].reference_normalized == ""
-    assert set(payments[2].data_quality_flags) == {
-        "AMBIGUOUS_PAYMENT_CORRECTION",
-        "PAYMENT_REFERENCE_CONFLICT",
-    }
+    # One flag, one set of instructions that work: a conflict row cannot be attached.
+    assert payments[2].data_quality_flags == ["PAYMENT_REFERENCE_CONFLICT"]
+    issue = db.scalars(
+        select(ImportIssue).where(
+            ImportIssue.batch_id == week3.id, ImportIssue.code == "PAYMENT_REFERENCE_CONFLICT"
+        )
+    ).one()
+    assert f"#{payments[1].id}" in issue.message
 
 
 def test_rows_in_the_same_file_do_not_correct_each_other(db):
@@ -228,3 +232,66 @@ def test_dismissed_blank_reference_row_is_not_a_correction_candidate(auth_client
     week2 = _import(db, "H01,100,2026-11-20,12.34,PMT-777")
     assert week2.summary["payments_corrected"] == 0
     assert len(_payments(db)) == 2
+
+
+def test_superseded_key_migration_backfills_and_keeps_dismissal_links(tmp_path):
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, text
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    url = f"sqlite:///{(tmp_path / 'migrate.db').as_posix()}"
+    cfg = Config()
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", url)
+    command.upgrade(cfg, "c3e9a5f7b2d4")
+
+    insert = (
+        "INSERT INTO payments (id, account_id, raw_claim_number, normalized_claim_number, "
+        "payment_date, amount_cents, reference_raw, reference_normalized, source_key, "
+        "data_quality_flags, is_unmatched, created_at, dismissed_at, dismissal_reason, "
+        "duplicate_of_payment_id) VALUES (:id, 'H01', '7', '7', '2026-11-01', 1234, :ref, :ref, "
+        ":key, '[]', :unmatched, '2026-11-01 00:00:00', :dismissed, :reason, :dup)"
+    )
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("PRAGMA foreign_keys=ON"))
+            # Payment 1 was corrected by a re-send under the earlier importer.
+            conn.execute(text(insert), {
+                "id": 1, "ref": "PMT-1", "key": "PMT-1|new", "unmatched": 0,
+                "dismissed": None, "reason": None, "dup": None,
+            })
+            # Payment 2 was dismissed as a duplicate of payment 1.
+            conn.execute(text(insert), {
+                "id": 2, "ref": "PMT-1", "key": "PMT-1|other", "unmatched": 1,
+                "dismissed": "2026-12-01 00:00:00", "reason": "dup", "dup": 1,
+            })
+            conn.execute(
+                text(
+                    "INSERT INTO audit_logs (action, entity_type, entity_id, details, created_at) "
+                    "VALUES ('payment.corrected_by_resend', 'payment', '1', :details, "
+                    "'2026-12-01 00:00:00')"
+                ),
+                {"details": '{"previous_source_key": "NOREF|abc|0"}'},
+            )
+
+        command.upgrade(cfg, "e5f1b8c3a9d2")
+        with engine.connect() as conn:
+            rows = dict(conn.execute(
+                text("SELECT id, superseded_source_key FROM payments ORDER BY id")
+            ).all())
+            assert rows == {1: "NOREF|abc|0", 2: None}
+            assert conn.execute(
+                text("SELECT duplicate_of_payment_id FROM payments WHERE id = 2")
+            ).scalar() == 1
+
+        command.downgrade(cfg, "c3e9a5f7b2d4")
+        with engine.connect() as conn:
+            assert conn.execute(
+                text("SELECT duplicate_of_payment_id FROM payments WHERE id = 2")
+            ).scalar() == 1
+    finally:
+        engine.dispose()
