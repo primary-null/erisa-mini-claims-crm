@@ -311,9 +311,14 @@ def parse_currency_cents(raw: str) -> int:
         raise ValueError(f"Invalid currency amount: {raw!r}") from exc
     if not amount.is_finite():
         raise ValueError(f"Non-finite currency amount: {raw!r}")
-    cents = int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-    if cents > MAX_ABS_AMOUNT_CENTS:
+    # Check the raw value before rounding: a huge cell would overflow decimal precision,
+    # and $100,000,000,000.004 must not round down into range.
+    if amount * 100 > MAX_ABS_AMOUNT_CENTS:
         raise ValueError(f"Currency amount out of range: {raw!r}")
+    try:
+        cents = int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    except InvalidOperation as exc:
+        raise ValueError(f"Invalid currency amount: {raw!r}") from exc
     return -cents if negative else cents
 
 

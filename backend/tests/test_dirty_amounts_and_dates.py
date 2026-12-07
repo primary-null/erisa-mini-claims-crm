@@ -65,6 +65,9 @@ def test_comma_not_in_thousands_groups_is_rejected(raw):
         "-100000000000.01",
         "99999999999999999999999",
         "9223372036854775808",
+        "1" * 40,
+        "100,000,000,000.004",
+        "$" + "9" * 60 + ".99",
     ],
 )
 def test_amounts_beyond_the_maximum_are_rejected(raw):
@@ -165,10 +168,11 @@ def test_far_future_resend_keeps_the_stored_denial_date(db):
     assert "MISSING_OR_INVALID_DENIAL_RECEIVED_DATE" in claim.data_quality_flags
 
 
-def test_api_upload_with_out_of_range_amount_is_not_a_500(auth_client, db):
+@pytest.mark.parametrize("amount", ["9223372036854775808", "1" * 40])
+def test_api_upload_with_out_of_range_amount_is_not_a_500(auth_client, db, amount):
     _seed_account(db)
     payments = (
-        f"{PAYMENTS_HEADER}\nH01,100,2026-11-01,9223372036854775808,PMT-HUGE\n"
+        f"{PAYMENTS_HEADER}\nH01,100,2026-11-01,{amount},PMT-HUGE\n"
     ).encode("utf-8")
     resp = auth_client.post(
         "/api/imports",
