@@ -25,7 +25,7 @@ from app.schemas.claim import (
     QueueFacetPayerOut,
     WorkQueueSummaryOut,
 )
-from app.services.normalization import merge_claim_flags
+from app.services.normalization import deadline_applies, merge_claim_flags
 
 
 def _paid_totals_by_claim(db: Session) -> dict[int, int]:
@@ -46,14 +46,15 @@ def _claim_views(
     flags: list[str],
 ) -> set[str]:
     is_paid_closed = status == "Paid" and paid_cents > 0 and remaining_cents == 0
-    is_paid_without_cash = status == "Paid" and paid_cents == 0
+    # Net cash goes negative after a reversal; that is no more "paid" than $0.00.
+    is_paid_without_cash = status == "Paid" and paid_cents <= 0
     is_denied_final = status == "Denied - Final"
     views: set[str] = set()
     if not (is_denied_final or is_paid_closed or is_paid_without_cash):
-        if days_until is None or days_until >= 0:
-            views.add("today")
-        if days_until is not None and days_until < 0:
+        if days_until is not None and days_until < 0 and deadline_applies(status):
             views.add("expired")
+        else:
+            views.add("today")
     if flags:
         views.add("exceptions")
     if is_denied_final or is_paid_closed:
@@ -63,6 +64,10 @@ def _claim_views(
 
 def _today_sort_key(item: ClaimWorkItemOut) -> tuple[int, int, int, int]:
     days = item.days_until_deadline
+    if not deadline_applies(item.status):
+        # The appeal is filed, so its filing deadline is met: rank by money still owed,
+        # after every claim whose deadline still matters.
+        return (3, 0, -item.remaining_owed_cents, item.id)
     if days is not None and 0 <= days <= 30:
         return (0, days, -item.remaining_owed_cents, item.id)
     if days is None:
@@ -218,7 +223,11 @@ def query_work_queue(
             view_counts[name] += 1
         if "today" in membership:
             open_balance_cents += item.remaining_owed_cents
-            if item.days_until_deadline is not None and 0 <= item.days_until_deadline <= 14:
+            if (
+                deadline_applies(item.status)
+                and item.days_until_deadline is not None
+                and 0 <= item.days_until_deadline <= 14
+            ):
                 critical_14d += 1
         if "MISSING_OR_INVALID_DENIAL_RECEIVED_DATE" in item.data_quality_flags:
             needs_date_check += 1

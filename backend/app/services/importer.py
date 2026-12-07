@@ -436,6 +436,9 @@ def _import_claims(
     accounts: _AccountResolver,
 ) -> set[int]:
     touched_claim_ids: set[int] = set()
+    # Claims whose status this file set. Denied - Final locks a claim only when it was final
+    # before this file: within one file the newest version wins whatever the row order.
+    status_set_by_file: set[int] = set()
     file_name = csv_input.filename
 
     for row_num, row in _parse_csv_rows(csv_input):
@@ -612,9 +615,19 @@ def _import_claims(
                 f"Unknown claim status {_cell(raw_status)}; claim kept with {kept}.",
             )
 
-        payer = _get_or_create_payer(db, row["payer_name"])
-        if payer.is_unknown:
-            rf.flag("MISSING_PAYER", "Blank payer_name normalized to Unknown Payer.")
+        # Like a date, a blank payer on a newer version keeps the stored payer instead of
+        # moving the claim (and its recovered cash) to Unknown Payer.
+        stored_payer = db.get(Payer, existing.payer_id) if updating else None
+        if (
+            stored_payer is not None
+            and not stored_payer.is_unknown
+            and normalize_payer(row["payer_name"])[2]
+        ):
+            payer = stored_payer
+        else:
+            payer = _get_or_create_payer(db, row["payer_name"])
+            if payer.is_unknown:
+                rf.flag("MISSING_PAYER", "Blank payer_name normalized to Unknown Payer.")
 
         if (denial_date and dos and denial_date < dos) or (
             denial_received_date and denial_date and denial_received_date < denial_date
@@ -673,6 +686,7 @@ def _import_claims(
                 )
             )
             touched_claim_ids.add(claim.id)
+            status_set_by_file.add(claim.id)
             summary["claims_inserted"] += 1
             continue
 
@@ -688,7 +702,7 @@ def _import_claims(
         before = _claim_snapshot(existing)
 
         existing.raw_claim_number = raw_cn.strip()
-        existing.patient_ref = row["patient_ref"].strip()
+        existing.patient_ref = row["patient_ref"].strip() or existing.patient_ref
         existing.payer_id = payer.id
         existing.date_of_service = dos
         if billed_cents is not None:
@@ -698,7 +712,7 @@ def _import_claims(
         existing.denial_date = denial_date
         existing.denial_received_date = denial_received_date
         existing.appeal_deadline = appeal_deadline
-        existing.denial_reason = row["denial_reason"].strip()
+        existing.denial_reason = row["denial_reason"].strip() or existing.denial_reason
         existing.next_follow_up = next_follow_up
         existing.source_created_at = source_created_at
 
@@ -718,7 +732,7 @@ def _import_claims(
                     f"{incoming_status!r}."
                 ),
             )
-        elif existing.status == "Denied - Final":
+        elif existing.status == "Denied - Final" and existing.id not in status_set_by_file:
             _add_issue(
                 db,
                 batch=batch,
@@ -735,6 +749,7 @@ def _import_claims(
         else:
             prev_status = existing.status
             existing.status = incoming_status
+            status_set_by_file.add(existing.id)
             db.add(
                 ClaimStatusHistory(
                     claim_id=existing.id,

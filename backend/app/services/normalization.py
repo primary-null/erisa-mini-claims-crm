@@ -8,6 +8,15 @@ import re
 VALID_CLAIM_STATUSES = frozenset({"New", "In Review", "Appealed", "Paid", "Denied - Final"})
 VALID_ACTIVITY_TYPES = frozenset({"Call", "Email", "Chat", "Note"})
 
+# Statuses where the appeal is already filed, so the 180-day filing deadline has been met.
+# "In Review" is treated as before filing: its deadline still drives urgency.
+APPEAL_FILED_STATUSES = frozenset({"Appealed"})
+
+
+def deadline_applies(status: str) -> bool:
+    """Whether the 180-day appeal filing deadline still drives this claim's urgency."""
+    return status not in APPEAL_FILED_STATUSES
+
 # Hyphen, non-breaking hyphen, figure dash, en dash, em dash, horizontal bar, minus sign.
 _DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
 _ENUM_SEPARATORS = re.compile(f"[\\s_{re.escape(_DASHES)}]+")

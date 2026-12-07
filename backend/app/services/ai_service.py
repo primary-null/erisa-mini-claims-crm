@@ -17,6 +17,7 @@ from app.schemas.claim import ClaimDetailOut
 from app.schemas.dashboard import DashboardRecoveryOut
 from app.models.llm import PROVIDER_ZDR
 from app.services.llm_target import LlmTarget, env_local_target
+from app.services.normalization import deadline_applies
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +66,9 @@ def _format_usd(cents: int) -> str:
     return f"${cents / 100:,.2f}"
 
 
-def _deadline_bucket(days_until: int | None) -> str:
+def _deadline_bucket(status: str, days_until: int | None) -> str:
+    if not deadline_applies(status):
+        return "appeal_filed_deadline_met"
     if days_until is None:
         return "missing_or_invalid_denial_received_date"
     if days_until < 0:
@@ -95,7 +98,7 @@ def _allowlisted_claim_facts(detail: ClaimDetailOut) -> dict:
         "verified_paid_amount_usd": _format_usd(detail.paid_amount_cents),
         "remaining_owed_usd": _format_usd(detail.remaining_owed_cents),
         "days_until_deadline": detail.days_until_deadline,
-        "deadline_bucket": _deadline_bucket(detail.days_until_deadline),
+        "deadline_bucket": _deadline_bucket(detail.status, detail.days_until_deadline),
         "data_quality_flags": detail.data_quality_flags,
         "matched_payment_count": len(detail.payments),
         "activity_count": len(detail.activities),
