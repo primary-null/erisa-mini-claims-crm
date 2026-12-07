@@ -37,6 +37,15 @@ More captures (command palette, dark Work Today): [docs/screenshots](docs/screen
 
 FastAPI, SQLAlchemy, Alembic, SQLite WAL, integer cents. React, Vite, TypeScript, TanStack Query. pytest and Vitest. Optional Ollama through its OpenAI-compatible API (`LLM_TIMEOUT_SECONDS=120`). Cookie session, not `localStorage` tokens.
 
+## Beyond the brief
+
+Optional extras on top of the required workflow. A fresh install works without configuring any of them.
+
+- **AI model management for admins.** Admins pick the shared model from whatever the configured server lists, and can give an individual analyst a different one (Admin → AI model access). Nobody has an assignment by default; everyone uses `LLM_MODEL`.
+- **Hosted zero-data-retention AI.** A second OpenAI-compatible endpoint (`LLM_ZDR_*`) for teams without a local GPU. Off unless all three variables are set, and HTTPS only.
+- **Reach the payer from a claim.** Click-to-call and SMS behind a small provider interface. The default `stub` provider makes no network calls and only logs the Call or Chat activity; Twilio is opt-in with `COMMS_PROVIDER=twilio`.
+- **Analyst shortcuts.** A command palette (`Ctrl/Cmd+K`) and `g` shortcuts, pinned claims, an optional split view (two pages side by side, off by default), and idle sign-out after 30 minutes that returns you to the same page without keeping notes or patient names in the browser.
+
 ## How it was built
 
 I owned the product rules: cash is remittance, claims are `(hospital, claim number)`, CSV traps stay in the ledger, `Denied - Final` does not reopen without a written reason, and call-note text never goes to a model. I reviewed the desk in the browser and gated what ships. Models drafted and iterated under that direction; they did not get to redefine the invariants.
@@ -48,7 +57,7 @@ Work was split by job:
 - **GPT** — analyst desk (queue, claim workspace, keyboard)
 - **Gemini** (via Antigravity) — tightly scoped tasks from written briefs
 
-The desk also **uses** AI: optional local Ollama (OpenAI-compatible Chat Completions) for read-only claim and dashboard briefs. Prompts are allowlisted ledger facts. Identifiers, exact calendar dates, and activity notes stay on the machine.
+The desk also **uses** AI: any OpenAI-compatible Chat Completions server (Ollama locally by default) for read-only claim and dashboard briefs. Prompts are allowlisted ledger facts. Identifiers, exact calendar dates, and activity notes stay on the machine.
 
 ## Quickstart (Backend from Empty DB)
 
@@ -153,7 +162,7 @@ Sample CSVs live in `data/` at the repo root and must not be edited. Load them u
   cd backend
   python -m app.cli import-dir ../data
   ```
-- **UI (after sign-in)**: Open **Import** (`/import`; page heading **Import Data**) and either click **Import Sample data/ Folder** or upload `accounts.csv`, `claims.csv`, `payments.csv`, and `activities.csv` from `data/`. Files are classified by filename keywords (`accounts`, `claims`, `payments`, `activities`) or unique required CSV headers.
+- **UI (after sign-in)**: Open **Import** (`/import`; page heading **Import Data**) and either click **Import Sample Data** or upload `accounts.csv`, `claims.csv`, `payments.csv`, and `activities.csv` from `data/`. Files are classified by filename keywords (`accounts`, `claims`, `payments`, `activities`) or unique required CSV headers.
 
 Re-imports are idempotent. They preserve manual analyst status changes, never reopen `Denied - Final` from CSV (`DENIED_FINAL_CSV_STATUS_PRESERVED`), never overwrite analyst notes, and bump a claim's `version` only when its data changes. Weekly files with dirty rows import row by row. Odd casing, en dashes, and new date or money formats are normalized. A bad non-key cell is stored blank and flagged instead of dropping the claim. Payments with a bad date, blank reference, negative or `$0` amount, or a conflicting reference are held in the unmatched list rather than dropped or counted as cash. `backend/tests/fixtures/unseen_week/` shows each case; rules are in [DECISIONS.md](DECISIONS.md) §1.12. Existing databases need `alembic upgrade head` from `backend/` for the payment hold columns.
 
