@@ -296,9 +296,28 @@ function normalizePayment(raw: unknown): PaymentRecord {
   };
 }
 
+function asNameString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 function normalizeRevision(raw: unknown, activityId: string): ActivityRevision {
   const rec = asRecord(raw);
-  const editedByUserId = asNullableString(rec.edited_by_user_id);
+  const user = asRecord(rec.user);
+  const editor = asRecord(rec.editor);
+  const source = asNullableString(rec.source);
+
+  const editedBy =
+    asNameString(rec.edited_by_name) ??
+    asNameString(rec.edited_by) ??
+    asNameString(rec.editor_name) ??
+    asNameString(user.full_name) ??
+    asNameString(user.name) ??
+    asNameString(editor.full_name) ??
+    asNameString(editor.name) ??
+    (source === 'import' ? 'CSV Import' : 'Analyst');
+
   return {
     id: asString(rec.id, `${activityId}-${Math.random().toString(36).slice(2, 7)}`),
     activity_id: asString(rec.activity_id, activityId),
@@ -308,13 +327,7 @@ function normalizeRevision(raw: unknown, activityId: string): ActivityRevision {
       rec.previous_activity_date ?? rec.old_activity_date
     ),
     edit_reason: asNullableString(rec.edit_reason ?? rec.reason),
-    edited_by:
-      asNullableString(rec.edited_by_name) ??
-      asNullableString(rec.edited_by) ??
-      asNullableString(rec.editor_name) ??
-      asNullableString(asRecord(rec.editor).full_name) ??
-      asNullableString(asRecord(rec.editor).name) ??
-      (editedByUserId ? `User #${editedByUserId}` : 'Analyst'),
+    edited_by: editedBy,
     edited_at: asString(rec.edited_at ?? rec.created_at),
   };
 }
@@ -328,6 +341,8 @@ function normalizeActivity(raw: unknown): ActivityItem {
       ? rawType
       : 'Note';
   const rawRevs = asArray(rec.revisions ?? rec.activity_revisions);
+  const user = asRecord(rec.user);
+  const source = asNullableString(rec.source);
 
   return {
     id,
@@ -336,10 +351,11 @@ function normalizeActivity(raw: unknown): ActivityItem {
     note: asString(rec.note),
     activity_date: asString(rec.activity_date ?? rec.created_at),
     author_name:
-      asNullableString(rec.author_name) ??
-      asNullableString(rec.author) ??
-      asNullableString(asRecord(rec.user).name) ??
-      'Analyst',
+      asNameString(rec.author_name) ??
+      asNameString(rec.author) ??
+      asNameString(user.full_name) ??
+      asNameString(user.name) ??
+      (source === 'import' ? 'CSV Import' : 'Analyst'),
     created_at: asNullableString(rec.created_at),
     updated_at: asNullableString(rec.updated_at),
     revisions: rawRevs.map((rev) => normalizeRevision(rev, id)),
@@ -348,24 +364,32 @@ function normalizeActivity(raw: unknown): ActivityItem {
 
 function normalizeStatusHistory(raw: unknown): StatusHistoryItem {
   const rec = asRecord(raw);
+  const fromStatus = asNullableString(
+    rec.previous_status ?? rec.from_status ?? rec.old_status
+  );
+  const toStatus = asString(rec.new_status ?? rec.to_status ?? rec.status);
   const changedByUserId = asNullableString(rec.changed_by_user_id);
+  const source = asNullableString(rec.source);
+  const user = asRecord(rec.user);
+
+  const changedBy =
+    asNameString(rec.changed_by_name) ??
+    asNameString(rec.changed_by) ??
+    asNameString(user.full_name) ??
+    asNameString(user.name) ??
+    (source === 'import' ||
+    (source !== 'manual' &&
+      changedByUserId === null &&
+      Boolean(fromStatus || toStatus))
+      ? 'CSV Import'
+      : 'Analyst');
+
   return {
     id: asString(rec.id, Math.random().toString(36).slice(2, 8)),
-    from_status: asNullableString(
-      rec.previous_status ?? rec.from_status ?? rec.old_status
-    ),
-    to_status: asString(rec.new_status ?? rec.to_status ?? rec.status),
+    from_status: fromStatus,
+    to_status: toStatus,
     reason: asNullableString(rec.reason),
-    changed_by:
-      asNullableString(rec.changed_by_name) ??
-      asNullableString(rec.changed_by) ??
-      asNullableString(asRecord(rec.user).full_name) ??
-      asNullableString(asRecord(rec.user).name) ??
-      (changedByUserId
-        ? `User #${changedByUserId}`
-        : asNullableString(rec.source) === 'import'
-          ? 'CSV Import'
-          : 'Analyst'),
+    changed_by: changedBy,
     changed_at: asString(rec.changed_at ?? rec.created_at),
   };
 }
