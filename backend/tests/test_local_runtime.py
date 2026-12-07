@@ -47,11 +47,11 @@ def test_derive_ollama_origin():
     assert derive_ollama_origin("http://127.0.0.1:11434/") == "http://127.0.0.1:11434"
 
 
-def test_health_unchanged_and_no_secret_leak(client):
+def test_health_reports_local_configuration_without_secrets(client):
     resp = client.get("/health")
     assert resp.status_code == 200
     data = resp.json()
-    assert set(data) == {"status", "db_ok", "llm_configured"}
+    assert set(data) == {"status", "db_ok", "llm_configured", "schema_current"}
     assert "llm_api_key" not in data
     assert "super-secret-do-not-leak" not in resp.text
 
