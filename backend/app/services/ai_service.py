@@ -1,14 +1,10 @@
 """Read-only AI summary & narrative service with PHI scrubbing and injection isolation."""
 
-import ipaddress
 import json
 import logging
 import re
-import threading
-from collections.abc import Callable
-from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, TypeVar
+from typing import Any
 from urllib.parse import urlparse
 
 import httpx
@@ -20,8 +16,7 @@ from app.schemas.ai import ClaimAiSummaryOut, DashboardAiNarrativeOut
 from app.schemas.claim import ClaimDetailOut
 from app.schemas.dashboard import DashboardRecoveryOut
 from app.models.llm import PROVIDER_ZDR
-from app.services import local_runtime
-from app.services.llm_target import LlmTarget, env_local_target, settings_for_local_model
+from app.services.llm_target import LlmTarget, env_local_target
 
 logger = logging.getLogger(__name__)
 
@@ -60,31 +55,6 @@ class RemoteLlmUnavailableError(LlmUnavailableError):
             "code": self.code,
             "provider": PROVIDER_ZDR,
             "llm_model": self.llm_model,
-        }
-
-
-class LocalLlmUnavailableError(LlmUnavailableError):
-    """503 from the local (loopback Ollama) path, with a stable machine-readable payload.
-
-    Subclasses LlmUnavailableError so any caller that only knows the legacy
-    503 contract keeps working.
-    """
-
-    def __init__(self, code: str, message: str, *, outcome: "LocalWarmupOutcome") -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.outcome = outcome
-
-    def to_detail(self) -> dict[str, Any]:
-        """JSON-safe 503 detail. `error` is the human line the desk already renders."""
-        return {
-            "error": self.message,
-            "code": self.code,
-            "llm_model": self.outcome.llm_model,
-            "llm_reachable": self.outcome.llm_reachable,
-            "warmup": self.outcome.warmup_detail(),
-            "retry_after_seconds": local_runtime.TAGS_CACHE_TTL_SECONDS,
         }
 
 
@@ -496,169 +466,3 @@ def generate_dashboard_ai_narrative(
         model=active.model,
         generated_at=utc_now(),
     )
-
-
-# ---------------------------------------------------------------------------
-# Local dynamic path: probe -> (single-flight) warmup -> generate
-# ---------------------------------------------------------------------------
-
-T = TypeVar("T")
-
-# Outcome labels returned in X-Local-LLM-Warmup and audit details (never PHI).
-WARMUP_NOT_LOCAL = "not_local"
-WARMUP_NOT_APPLICABLE = "not_applicable"
-WARMUP_ALREADY_WARM = "already_warm"
-WARMUP_WARMED = "warmed"
-WARMUP_FAILED = "warmup_failed"
-
-LOCAL_LLM_UNAVAILABLE = "local_llm_unavailable"
-
-_LOOPBACK_HOSTNAMES = {"localhost"}
-
-# One warmup at a time per process: a burst of AI clicks on a cold model
-# loads it into VRAM once instead of queueing N parallel /api/generate loads.
-_warmup_single_flight = threading.Lock()
-
-
-@dataclass
-class LocalWarmupOutcome:
-    """What the local dynamic layer did before generating (no PHI, no secrets)."""
-
-    status: str
-    llm_model: str
-    llm_reachable: bool | None = None
-    warmup_attempted: bool = False
-    warmup_ok: bool | None = None
-    warmup_error: str | None = None
-    notes: list[str] = field(default_factory=list)
-
-    def warmup_detail(self) -> dict[str, Any]:
-        detail: dict[str, Any] = {"status": self.status, "attempted": self.warmup_attempted}
-        if self.warmup_ok is not None:
-            detail["ok"] = self.warmup_ok
-        if self.warmup_error:
-            detail["error"] = self.warmup_error
-        return detail
-
-
-def is_local_llm_endpoint(settings: Settings) -> bool:
-    """True when LLM_BASE_URL points at this workstation (loopback host)."""
-    try:
-        host = (urlparse(settings.llm_base_url.strip()).hostname or "").lower()
-    except ValueError:
-        return False
-    if not host:
-        return False
-    if host in _LOOPBACK_HOSTNAMES:
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
-def _safe_runtime(settings: Settings) -> dict[str, Any] | None:
-    try:
-        return local_runtime.get_local_runtime(settings)
-    except Exception as exc:  # noqa: BLE001 - probing must never turn into a 500
-        logger.warning("Local runtime probe raised %s; continuing", type(exc).__name__)
-        return None
-
-
-def _safe_warmup(settings: Settings) -> dict[str, Any]:
-    try:
-        return local_runtime.warmup_local_llm(settings)
-    except Exception as exc:  # noqa: BLE001 - warmup must never turn into a 500
-        logger.warning("Local warmup raised %s; continuing", type(exc).__name__)
-        return {"ok": False, "warm": False, "error": "warmup_error"}
-
-
-def _skipped_warmup(runtime: dict[str, Any] | None, model: str) -> LocalWarmupOutcome | None:
-    if runtime and runtime["warmup_recommended"]:
-        return None
-    if runtime and runtime["llm_reachable"] and runtime["ollama_detected"]:
-        return LocalWarmupOutcome(status=WARMUP_ALREADY_WARM, llm_model=model, llm_reachable=True)
-    return LocalWarmupOutcome(status=WARMUP_NOT_APPLICABLE, llm_model=model)
-
-
-def ensure_local_llm_ready(settings: Settings) -> LocalWarmupOutcome:
-    """Probe the loopback Ollama runtime and warm the configured model at most once.
-
-    Probes and warmup send no claim or dashboard data. Chat is attempted
-    even when a probe or warmup fails.
-    """
-    model = settings.llm_model.strip()
-    if not settings.llm_configured or not is_local_llm_endpoint(settings):
-        return LocalWarmupOutcome(status=WARMUP_NOT_LOCAL, llm_model=model)
-
-    runtime = _safe_runtime(settings)
-    skipped = _skipped_warmup(runtime, model)
-    if skipped is not None:
-        return skipped
-
-    contended = not _warmup_single_flight.acquire(blocking=False)
-    if contended:
-        _warmup_single_flight.acquire()
-    try:
-        if contended:
-            # Another request was warming while we waited; re-check before loading again.
-            runtime = _safe_runtime(settings)
-            skipped = _skipped_warmup(runtime, model)
-            if skipped is not None:
-                return skipped
-        warm = _safe_warmup(settings)
-    finally:
-        _warmup_single_flight.release()
-
-    reachable_before = bool(runtime and runtime.get("llm_reachable"))
-    if warm.get("ok"):
-        if not warm.get("warm"):
-            return LocalWarmupOutcome(status=WARMUP_NOT_APPLICABLE, llm_model=model)
-        return LocalWarmupOutcome(
-            status=WARMUP_WARMED,
-            llm_model=model,
-            llm_reachable=True,
-            warmup_attempted=True,
-            warmup_ok=True,
-        )
-
-    error = str(warm.get("error") or "unknown")
-    return LocalWarmupOutcome(
-        status=WARMUP_FAILED,
-        llm_model=model,
-        llm_reachable=reachable_before,
-        warmup_attempted=True,
-        warmup_ok=False,
-        warmup_error=error,
-    )
-
-
-def run_with_local_warmup(
-    generate: Callable[[], T],
-    *,
-    settings: Settings,
-    target: LlmTarget | None = None,
-) -> tuple[T, LocalWarmupOutcome]:
-    """Warm the selected local model if needed, then run `generate` exactly once.
-
-    ZDR (hosted), remote, and unconfigured endpoints pass straight through with
-    no Ollama traffic and the legacy LlmUnavailableError (503) /
-    LlmBadGatewayError (502) semantics.
-    """
-    active = target or env_local_target(settings)
-    if active.provider == PROVIDER_ZDR:
-        return generate(), LocalWarmupOutcome(status=WARMUP_NOT_LOCAL, llm_model=active.model)
-    outcome = ensure_local_llm_ready(settings_for_local_model(settings, active.model))
-    if outcome.status in (WARMUP_NOT_LOCAL, WARMUP_NOT_APPLICABLE):
-        return generate(), outcome
-    try:
-        return generate(), outcome
-    except LocalLlmUnavailableError:
-        raise
-    except LlmUnavailableError as exc:
-        raise LocalLlmUnavailableError(
-            LOCAL_LLM_UNAVAILABLE,
-            f"Local AI ({outcome.llm_model}) did not finish in time or is overloaded. "
-            "Try again shortly; claim and cash data are unaffected.",
-            outcome=outcome,
-        ) from exc

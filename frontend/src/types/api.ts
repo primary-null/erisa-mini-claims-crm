@@ -425,7 +425,7 @@ export type ModelTier = "compact" | "work" | "bulk";
 export interface LocalModel {
   name: string;
   source: ModelProvider;
-  tier: ModelTier;
+  tier: ModelTier | null;
   parameter_size: string | null;
   size_bytes: number | null;
   family: string | null;
@@ -438,7 +438,7 @@ export interface LocalModels {
   provider: ModelProvider;
   selected_model: string;
   zdr_configured: boolean;
-  llm_reachable: boolean;
+  llm_reachable: boolean | null;
   catalog: LocalModel[];
   cache: {
     persisted: boolean;
@@ -455,6 +455,7 @@ export interface LocalRuntime {
   llm_model: string | null;
   llm_timeout_seconds: number;
   warmup_recommended: boolean;
+  ollama_detected: boolean;
   cache?: Record<string, unknown> | null;
   hardware?: Record<string, unknown> | null;
 }

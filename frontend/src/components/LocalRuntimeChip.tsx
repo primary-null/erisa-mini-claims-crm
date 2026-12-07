@@ -15,7 +15,8 @@ export function LocalRuntimeChip({ manualWarmup = false }: LocalRuntimeChipProps
 
   const configured = Boolean(runtime?.llm_configured);
   const reachable = runtime?.llm_reachable;
-  const warmupRecommended = Boolean(runtime?.warmup_recommended);
+  const ollama = Boolean(runtime?.ollama_detected);
+  const warmupRecommended = ollama && Boolean(runtime?.warmup_recommended);
   const model = runtime?.llm_model;
   const hosted = runtime?.provider === "zdr";
   const providerLabel = hosted ? "Hosted AI" : "Local AI";
@@ -44,7 +45,7 @@ export function LocalRuntimeChip({ manualWarmup = false }: LocalRuntimeChipProps
         <p className="text-xs text-muted">Model: {model}</p>
       )}
 
-      {configured && manualWarmup && !hosted && (
+      {configured && manualWarmup && ollama && (
         <div className="flex w-full max-w-xl flex-col items-start gap-2">
           <button
             type="button"
@@ -59,7 +60,7 @@ export function LocalRuntimeChip({ manualWarmup = false }: LocalRuntimeChipProps
         </div>
       )}
 
-      {!hosted && <p className="max-w-prose text-[13px] leading-snug text-muted">
+      {ollama && <p className="max-w-prose text-[13px] leading-snug text-muted">
         {manualWarmup
           ? "Local AI starts automatically after sign-in. Use this button only for admin testing."
           : "Local AI starts automatically after you sign in. No action is needed."}

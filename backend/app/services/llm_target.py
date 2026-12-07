@@ -178,13 +178,6 @@ def resolve_desk_target(db: Session | None, settings: Settings) -> LlmTarget:
     return env_local_target(settings, model)
 
 
-def settings_for_local_model(settings: Settings, model: str) -> Settings:
-    """Copy of settings whose LLM_MODEL is the selected local model (no env re-read)."""
-    if settings.llm_model == model:
-        return settings
-    return settings.model_copy(update={"llm_model": model})
-
-
 def ensure_llm_desk_choice(db: Session, settings: Settings) -> LlmDeskChoice:
     """Insert or refresh the singleton from env until an admin pins a model."""
     env_model = settings.llm_model.strip()

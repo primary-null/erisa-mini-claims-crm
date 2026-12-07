@@ -300,15 +300,15 @@ export function LocalNotifyProvider({
   }, []);
 
   const warmup = useCallback(async (): Promise<LocalWarmupResponse | null> => {
-    if (warmingRef.current) {
+    const currentRuntime = runtimeRef.current;
+    if (warmingRef.current || !currentRuntime?.ollama_detected) {
       return null;
     }
     warmingRef.current = true;
     setWarming(true);
     const startedAt = Date.now();
-    const currentRuntime = runtimeRef.current;
-    const model = currentRuntime?.llm_model ?? "the selected model";
-    const timeout = currentRuntime?.llm_timeout_seconds ?? 120;
+    const model = currentRuntime.llm_model ?? "the selected model";
+    const timeout = currentRuntime.llm_timeout_seconds;
     const opening: WarmupTraceLine[] = [
       { atMs: 0, text: `Starting ${model}…` },
       {
@@ -386,6 +386,11 @@ export function LocalNotifyProvider({
         return res;
       }
 
+      if (res.ok && !res.warm) {
+        setWarmupTrace(null);
+        return res;
+      }
+
       const closing: WarmupTraceLine[] = [];
       if (res.ok && res.warm) {
         const parts = [`Model ready in ${formatMs(elapsedMs)}.`];
@@ -396,8 +401,6 @@ export function LocalNotifyProvider({
           parts.push(`Total ${formatMs(res.total_duration_ms)}.`);
         }
         closing.push({ atMs: elapsedMs, text: parts.join(" ") });
-      } else if (res.ok) {
-        closing.push({ atMs: elapsedMs, text: "This AI service is already ready." });
       } else {
         closing.push({
           atMs: elapsedMs,
@@ -416,24 +419,13 @@ export function LocalNotifyProvider({
 
       const refreshed = await pollRuntime();
       if (!refreshed && mountedRef.current && res.ok && res.warm) {
-        const prev = prevReachableRef.current;
-        prevReachableRef.current = true;
         setRuntime((current) => {
-          const next = current
-            ? {
-                ...current,
-                llm_reachable: true,
-                llm_model: res.llm_model ?? current.llm_model,
-                warmup_recommended: false,
-              }
+          const next = current?.ollama_detected && current.llm_model === currentRuntime.llm_model
+            ? { ...current, warmup_recommended: false }
             : current;
           runtimeRef.current = next;
           return next;
         });
-        if (prev === false) {
-          const ready = res.llm_model ?? "the selected model";
-          pushToast(`Local AI is ready (${ready})`, "ok", true);
-        }
       }
       return res;
     } catch (err) {

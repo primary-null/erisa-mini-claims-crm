@@ -14,6 +14,7 @@ function installFetch(role: "admin" | "analyst", catalogAvailable = false) {
     { name: "llama3.2", source: "local", tier: "compact", icon_hint: "cpu", fits_vram_hint: true },
     { name: "qwen:7b", source: "local", tier: "work", icon_hint: "gpu", fits_vram_hint: true },
     { name: "gemma:26b", source: "local", tier: "bulk", icon_hint: "gpu", fits_vram_hint: false },
+    { name: "operator/CustomModel", source: "local", tier: null, icon_hint: "cloud", fits_vram_hint: false },
     { name: "hosted-summary", source: "zdr", tier: "work", icon_hint: "cloud", fits_vram_hint: true },
   ];
   const select = vi.fn((value: typeof selection) => { selection = value; });
@@ -51,6 +52,7 @@ function installFetch(role: "admin" | "analyst", catalogAvailable = false) {
             provider: selection.provider,
             llm_model: selection.model,
             llm_timeout_seconds: 120,
+            ollama_detected: selection.provider === "local",
             warmup_recommended: true,
             cache: null,
             hardware: { gpu: "Example GPU 8GB", vram_gb: 8 },
@@ -117,6 +119,11 @@ describe("SettingsPage", () => {
     await waitFor(() => expect(work).toBeChecked());
     expect(select).toHaveBeenLastCalledWith({ provider: "local", model: "qwen:7b" });
     expect(await screen.findByText("Model: qwen:7b")).toBeInTheDocument();
+
+    const generic = screen.getByRole("radio", { name: "operator/CustomModel" });
+    fireEvent.click(generic);
+    await waitFor(() => expect(generic).toBeChecked());
+    expect(select).toHaveBeenLastCalledWith({ provider: "local", model: "operator/CustomModel" });
 
     const hosted = screen.getByRole("radio", { name: "hosted-summary" });
     fireEvent.click(hosted);

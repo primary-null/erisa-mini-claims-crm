@@ -9,6 +9,7 @@ const cold: LocalRuntime = {
   llm_reachable: false,
   llm_model: "llama3.2",
   llm_timeout_seconds: 120,
+  ollama_detected: true,
   warmup_recommended: true,
   cache: null,
   hardware: null,
@@ -17,6 +18,7 @@ const cold: LocalRuntime = {
 const warm: LocalRuntime = {
   ...cold,
   llm_reachable: true,
+  ollama_detected: false,
   warmup_recommended: false,
 };
 

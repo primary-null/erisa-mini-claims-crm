@@ -25,6 +25,7 @@ const MODEL_TIERS = [
   ["compact", "Compact"],
   ["work", "Standard"],
   ["bulk", "Large"],
+  [null, "Available models"],
 ] as const;
 
 const MODEL_ICONS = { cpu: Cpu, gpu: Gpu, cloud: Cloud };
@@ -80,7 +81,7 @@ export function LocalModelPicker() {
         <span className="min-w-0 break-words">
           {model.name}
           {model.parameter_size && <span className="ml-2 text-xs text-muted">{model.parameter_size}</span>}
-          {modelProvider === "local" && model.fits_vram_hint === false && (
+          {modelProvider === "local" && model.tier !== null && model.fits_vram_hint === false && (
             <span className="block text-xs text-warn">May exceed this server’s GPU memory.</span>
           )}
         </span>
@@ -114,7 +115,7 @@ export function LocalModelPicker() {
             const group = localModels.filter((model) => model.tier === tier);
             if (!group.length) return null;
             return (
-              <div key={tier} role="group" aria-label={label}>
+              <div key={label} role="group" aria-label={label}>
                 <p className="stamp tone-muted">{label}</p>
                 {group.map(renderModel)}
               </div>

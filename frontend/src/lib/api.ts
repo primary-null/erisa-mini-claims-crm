@@ -1169,6 +1169,7 @@ export const api = {
       llm_reachable: typeof raw.llm_reachable === "boolean" ? raw.llm_reachable : null,
       llm_model: asNullableString(raw.llm_model),
       llm_timeout_seconds: asNumber(raw.llm_timeout_seconds, 120),
+      ollama_detected: asBoolean(raw.ollama_detected, false),
       warmup_recommended: asBoolean(raw.warmup_recommended, false),
       cache:
         raw.cache && typeof raw.cache === "object" && !Array.isArray(raw.cache)

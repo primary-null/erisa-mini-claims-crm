@@ -6,11 +6,8 @@ export const AUTO_PRIME_AFTER_MS = 8_000;
 export function needsAutoPrime(
   runtime: Pick<
     LocalRuntime,
-    "llm_configured" | "warmup_recommended"
+    "llm_configured" | "ollama_detected" | "warmup_recommended"
   > | null | undefined,
 ): boolean {
-  if (!runtime?.llm_configured) {
-    return false;
-  }
-  return runtime.warmup_recommended;
+  return Boolean(runtime?.llm_configured && runtime.ollama_detected && runtime.warmup_recommended);
 }

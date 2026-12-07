@@ -16,6 +16,7 @@ function runtimePayload(overrides: Record<string, unknown> = {}) {
     llm_reachable: false,
     llm_model: "llama3.2",
     llm_timeout_seconds: 120,
+    ollama_detected: true,
     warmup_recommended: true,
     cache: { entries: 0 },
     hardware: { gpu: "Example GPU 8GB", vram_gb: 8 },

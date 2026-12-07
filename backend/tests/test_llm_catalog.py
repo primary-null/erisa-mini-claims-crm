@@ -87,6 +87,8 @@ class Upstream:
     def __init__(self) -> None:
         self.tags_mode: str = "ok"
         self.tags_payload: dict = TAGS_PAYLOAD
+        self.model_ids = [model["name"] for model in TAGS_PAYLOAD["models"]]
+        self.models_status = 200
         self.zdr_chat: str | int = "ok"
         self.requests: list[httpx.Request] = []
 
@@ -107,7 +109,9 @@ class Upstream:
             if path == "/api/generate":
                 return httpx.Response(200, json={"response": "ok", "done": True})
             if path == "/v1/models":
-                return httpx.Response(404)
+                return httpx.Response(
+                    self.models_status, json={"data": [{"id": model} for model in self.model_ids]}
+                )
             if path == "/v1/chat/completions":
                 return _chat_ok()
         if host == "zdr.example.test":
@@ -279,10 +283,11 @@ def test_catalog_persists_and_survives_ollama_down(
     # Simulate uvicorn restart (in-process cache gone) with Ollama down.
     clear_runtime_cache()
     upstream.tags_mode = "down"
+    upstream.models_status = 503
     down = auth_client.get("/api/local/models")
     assert down.status_code == 200
     down_body = down.json()
-    assert down_body["llm_reachable"] is False
+    assert down_body["llm_reachable"] is None
     assert down_body["cache"]["ollama_tags_cached"] is False
     assert down_body["catalog"] == body["catalog"]  # stale beats empty
     assert down_body["cache"]["catalog_refreshed_at"] == body["cache"]["catalog_refreshed_at"]
@@ -309,13 +314,13 @@ def test_catalog_persists_and_survives_ollama_down(
 def test_successful_probe_drops_uninstalled_models(auth_client, local_settings, upstream):
     assert len(auth_client.get("/api/local/models").json()["catalog"]) == 3
     clear_runtime_cache()
-    upstream.tags_payload = {"models": TAGS_PAYLOAD["models"][:2]}  # `ollama rm gemma4:26b`
+    upstream.model_ids.pop()  # The stale tags listing still reports the removed model.
     names = [r["name"] for r in auth_client.get("/api/local/models").json()["catalog"]]
     assert names == ["llama3.2:latest", "qwen2.5-coder:7b"]
 
-    # A malformed 2xx payload is not authoritative: nothing is deleted.
+    # Unavailable /models keeps the last-known catalog despite a valid tags response.
     clear_runtime_cache()
-    upstream.tags_payload = {"unexpected": True}
+    upstream.models_status = 404
     names = [r["name"] for r in auth_client.get("/api/local/models").json()["catalog"]]
     assert names == ["llama3.2:latest", "qwen2.5-coder:7b"]
 
@@ -422,7 +427,7 @@ def test_select_unknown_local_model_is_422(admin_client, local_settings, upstrea
 
 
 def test_cannot_pin_env_model_when_catalog_empty(admin_client, local_settings, upstream):
-    upstream.tags_mode = "down"  # never seen Ollama, catalog empty
+    upstream.models_status = 404  # no last-known standard catalog
     response = admin_client.post(
         "/api/local/models/select", json={"provider": "local", "model": "llama3.2"}
     )
@@ -453,6 +458,7 @@ def test_admin_can_pin_openai_catalog_model_without_env_model(
     catalog = admin_client.get("/api/local/models").json()
     assert catalog["selected_model"] == ""
     assert list(_catalog_by_name(catalog)) == [model]
+    assert catalog["catalog"][0]["tier"] is None
     wrong_case = admin_client.post(
         "/api/local/models/select", json={"provider": "local", "model": model.lower()}
     )
@@ -532,7 +538,7 @@ def test_zdr_completions_hit_zdr_host_only_with_zdr_key(
 
     assert claim.status_code == 200, claim.text
     assert dash.status_code == 200, dash.text
-    assert claim.headers["x-local-llm-warmup"] == "not_local"
+    assert "x-local-llm-warmup" not in claim.headers
     assert claim.json()["model"] == ZDR_MODEL
     assert dash.json()["model"] == ZDR_MODEL
     # Ledger stays authoritative.
@@ -828,7 +834,7 @@ def test_secondary_zdr_beside_local_primary_skips_ollama_for_that_slot(
     dash = auth_client.post("/api/dashboard/ai-narrative", json={"month": "2026-11"})
     assert dash.status_code == 200, dash.text
     assert dash.json()["model"] == ZDR_MODEL
-    assert dash.headers["x-local-llm-warmup"] == "not_local"
+    assert "x-local-llm-warmup" not in dash.headers
     assert upstream.hosts() == {"zdr.example.test:443"}
 
     # Claim summary stays on the local primary.
@@ -861,7 +867,7 @@ def test_alloc_validation_rules(admin_client, db, local_settings, upstream):
     same = _grant(admin_client, NGUYEN, {"horsepower": "desk", "primary": local("llama3.2:latest")})
     assert same.status_code == 200
     assert same.json()["llm_alloc"] is None
-    # Bulk may run the bulk-tier model; two local slots are allowed (serialized by warmup).
+    # Bulk may run the bulk-tier model with a second local slot.
     bulk = _grant(
         admin_client,
         NGUYEN,

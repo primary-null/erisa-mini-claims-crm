@@ -68,7 +68,7 @@ def test_health_sets_generated_request_id_header(client):
     assert rid not in resp.text
 
 
-def test_cors_exposes_request_id_and_local_llm_warmup(client):
+def test_cors_exposes_request_id(client):
     resp = client.get(
         "/health",
         headers={"Origin": "http://127.0.0.1:5173"},
@@ -80,7 +80,7 @@ def test_cors_exposes_request_id_and_local_llm_warmup(client):
         if part.strip()
     }
     assert "x-request-id" in exposed
-    assert "x-local-llm-warmup" in exposed
+    assert "x-local-llm-warmup" not in exposed
 
 
 def test_health_echoes_safe_request_id(client):

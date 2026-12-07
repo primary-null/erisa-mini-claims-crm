@@ -23,7 +23,6 @@ describe("AI generation", () => {
       Page: ClaimDetailPage,
       data: "/api/claims/123",
       generate: "/api/claims/123/ai-summary",
-      warmupOk: false,
     },
     {
       url: "/dashboard",
@@ -31,24 +30,21 @@ describe("AI generation", () => {
       Page: DashboardPage,
       data: "/api/dashboard/recovery",
       generate: "/api/dashboard/ai-narrative",
-      warmupOk: true,
     },
-  ])("shows the chat error on $url after advisory warm-up", async ({
-    url, path, Page, data, generate, warmupOk,
+  ])("shows the chat error on $url without an inline warmup", async ({
+    url, path, Page, data, generate,
   }) => {
-    const warmupPath = "/api/local/warmup";
     const requests: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: string, options?: RequestInit) => {
       if (input === "/api/local/runtime") {
         return Response.json({
           llm_configured: true, llm_reachable: true, llm_model: "llama3.1",
-          warmup_recommended: true,
+          ollama_detected: true, warmup_recommended: true,
         });
       }
       if (input === data) return Response.json({});
       expect(options?.method).toBe("POST");
       requests.push(input);
-      if (input === warmupPath) return Response.json({ ok: warmupOk, warm: false });
       expect(input).toBe(generate);
       return Response.json({ detail }, { status: 502 });
     }));
@@ -70,7 +66,7 @@ describe("AI generation", () => {
     await userEvent.click(button);
 
     expect(await screen.findByText((text) => text.startsWith(detail))).toBeVisible();
-    expect(requests).toEqual([warmupPath, generate]);
+    expect(requests).toEqual([generate]);
     expect(button).toBeEnabled();
   });
 });

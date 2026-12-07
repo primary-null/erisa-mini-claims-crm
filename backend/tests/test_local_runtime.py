@@ -89,6 +89,8 @@ def test_local_runtime_mocked_tags_200_and_cache(auth_client, test_settings, mon
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "llama3.2:latest"}]})
         return httpx.Response(
             200,
             json={"models": [{"name": "llama3.2:latest"}, {"name": "qwen2.5-coder:7b"}]},
@@ -103,6 +105,7 @@ def test_local_runtime_mocked_tags_200_and_cache(auth_client, test_settings, mon
     assert body1["llm_reachable"] is True
     assert body1["llm_model"] == "llama3.2"
     assert body1["llm_timeout_seconds"] == 120
+    assert body1["ollama_detected"] is True
     assert body1["warmup_recommended"] is True
     assert body1["cache"] == {"ollama_tags_cached": False, "ttl_seconds": 15}
     assert body1["hardware"]["profile"] == "local-workstation"
@@ -110,9 +113,8 @@ def test_local_runtime_mocked_tags_200_and_cache(auth_client, test_settings, mon
     assert "super-secret-do-not-leak" not in first.text
     assert "llm_api_key" not in first.text
 
-    assert len(calls) == 1
-    assert str(calls[0].url) == "http://127.0.0.1:11434/api/tags"
-    assert "authorization" not in {k.lower() for k in calls[0].headers}
+    assert [r.url.path for r in calls] == ["/v1/models", "/api/tags"]
+    assert "authorization" not in calls[1].headers
 
     # Second call within 15s should use the in-memory /api/tags cache
     second = auth_client.get("/api/local/runtime")
@@ -120,7 +122,37 @@ def test_local_runtime_mocked_tags_200_and_cache(auth_client, test_settings, mon
     body2 = second.json()
     assert body2["llm_reachable"] is True
     assert body2["cache"] == {"ollama_tags_cached": True, "ttl_seconds": 15}
-    assert len(calls) == 1
+    assert len(calls) == 2
+
+
+def test_ollama_detection_is_cached_per_origin_and_details_expire(test_settings):
+    test_settings.llm_base_url = "http://generic.example/compatible/v1"
+    test_settings.llm_model = "chosen"
+    tags_hosts = []
+
+    def handler(request):
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "chosen"}]})
+        assert request.url.path == "/api/tags"
+        tags_hosts.append(request.url.host)
+        if request.url.host == "generic.example":
+            return httpx.Response(404)
+        return httpx.Response(200, json={"models": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert not local_runtime.get_local_runtime(test_settings, http_client=client, now=0)["ollama_detected"]
+        assert not local_runtime.get_local_runtime(test_settings, http_client=client, now=30)["ollama_detected"]
+
+        test_settings.llm_base_url = "http://ollama.example/v1"
+        assert local_runtime.get_local_runtime(test_settings, http_client=client, now=31)["ollama_detected"]
+        assert local_runtime.get_local_runtime(test_settings, http_client=client, now=60)["ollama_detected"]
+        assert tags_hosts == ["generic.example", "ollama.example"]
+
+        details = local_runtime.probe_ollama_tags(
+            "http://ollama.example", refresh_details=True, http_client=client, now=61
+        )
+        assert details.detected and details.models == () and not details.cached
+        assert tags_hosts == ["generic.example", "ollama.example", "ollama.example"]
 
 
 def test_local_runtime_mocked_connection_error(auth_client, test_settings, monkeypatch, caplog):

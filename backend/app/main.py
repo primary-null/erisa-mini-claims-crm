@@ -34,7 +34,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Request-ID", "X-Local-LLM-Warmup"],
+        expose_headers=["X-Request-ID"],
     )
     # Added after CORS so it is the outermost layer: every response (including
     # CORS preflights and errors) carries X-Request-ID.

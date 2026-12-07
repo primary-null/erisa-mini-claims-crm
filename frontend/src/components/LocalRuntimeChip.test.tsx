@@ -23,6 +23,7 @@ describe("LocalRuntimeChip", () => {
             llm_reachable: false,
             llm_model: "llama3.2",
             llm_timeout_seconds: 120,
+            ollama_detected: true,
             warmup_recommended: true,
             cache: null,
             hardware: { gpu: "Example GPU 8GB", vram_gb: 8 },
@@ -42,15 +43,19 @@ describe("LocalRuntimeChip", () => {
     expect(screen.queryByText(/RTX 4070/i)).not.toBeInTheDocument();
   });
 
-  it("renders 'Local AI off' and hides Warm up when unconfigured", async () => {
+  it.each([
+    { configured: false, reachable: false, label: "Local AI off" },
+    { configured: true, reachable: null, label: "Local AI status unknown" },
+  ])("hides Start model for $label without detected Ollama", async ({ configured, reachable, label }) => {
     vi.stubGlobal(
       "fetch",
       vi.fn(() =>
         Promise.resolve(
           Response.json({
-            llm_configured: false,
-            llm_reachable: false,
-            llm_model: null,
+            llm_configured: configured,
+            llm_reachable: reachable,
+            llm_model: configured ? "custom-model" : null,
+            ollama_detected: false,
             llm_timeout_seconds: 120,
             warmup_recommended: false,
             cache: null,
@@ -66,7 +71,7 @@ describe("LocalRuntimeChip", () => {
       </LocalNotifyProvider>,
     );
 
-    expect(await screen.findByText("Local AI off")).toBeInTheDocument();
+    expect(await screen.findByText(label)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Start model" })).not.toBeInTheDocument();
   });
 
@@ -82,6 +87,7 @@ describe("LocalRuntimeChip", () => {
             llm_reachable: warm,
             llm_model: "llama3.2",
             llm_timeout_seconds: 120,
+            ollama_detected: true,
             warmup_recommended: !warm,
             cache: { entries: 2 },
             hardware: { host: "Example Laptop", gpu: "Example GPU 8GB" },

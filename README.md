@@ -224,7 +224,9 @@ LLM_API_KEY=not-needed-for-local
 LLM_TIMEOUT_SECONDS=120
 ```
 
-For this example, install the model with `ollama pull llama3.1`. Point `LLM_BASE_URL` at the API base of any OpenAI-compatible Chat Completions server, set `LLM_MODEL` to a model it serves, and supply the server's API key if required. In Settings, an admin can choose a model from the server's catalog. Ollama warm-up is optional.
+For this example, install the model with `ollama pull llama3.1`. Point `LLM_BASE_URL` at the API base of any OpenAI-compatible Chat Completions server, set `LLM_MODEL` to a model it serves, and supply the server's API key if required. In Settings, an admin can choose a model from the server's `/models` catalog. Servers that omit `/models` can still generate summaries with the configured model.
+
+Both AI actions send chat requests directly with `LLM_TIMEOUT_SECONDS`. A one-time Ollama check enables optional preloading after sign-in, the admin's **Start model** control, and catalog size and tier information.
 
 If the base URL or model is unset and no admin selection supplies a model, the AI endpoints return a graceful HTTP `503` and the rest of the application continues to work.
 
@@ -239,11 +241,11 @@ cd backend
 pytest -v
 ```
 
-Runs the backend test suite (current counts in [docs/evidence](docs/evidence/SUMMARY.md)). Coverage includes ingestion, deduplication, payment matching/quarantine, dashboard month filtering and exact cents, work-queue sorting, reopen guardrails, directory-import path confinement, an unseen weekly batch of dirty files (case, dash and date variants, held payments, reference conflicts), PHI/prompt-injection boundaries, click-to-call/SMS stub, E.164 validation, Twilio signature checks, `X-Request-ID`, claim status `version` / 409, unmatched-payment attach, local Ollama runtime/warmup, warmup-then-generate, login throttling, and business-time-zone deadlines.
+Runs the backend test suite (current counts in [docs/evidence](docs/evidence/SUMMARY.md)). Coverage includes ingestion, deduplication, payment matching/quarantine, dashboard month filtering and exact cents, work-queue sorting, reopen guardrails, directory-import path confinement, an unseen weekly batch of dirty files (case, dash and date variants, held payments, reference conflicts), PHI/prompt-injection boundaries, click-to-call/SMS stub, E.164 validation, Twilio signature checks, `X-Request-ID`, claim status `version` / 409, unmatched-payment attach, local Ollama runtime/warmup, direct Chat Completions generation, login throttling, and business-time-zone deadlines.
 
 ```bash
 cd frontend
 npm test
 ```
 
-Vitest covers flag labels and field stamps, DeadlineBadge Closed parity, theme helpers, the Denied-Final reopen modal, Reach payer, command palette, idle timeout, session restore, pins, Local AI chip/notify, Settings, AI error display, the sign-in page, and warmup-then-generate (`npm test`; counts in [docs/evidence](docs/evidence/SUMMARY.md)).
+Vitest covers flag labels and field stamps, DeadlineBadge Closed parity, theme helpers, the Denied-Final reopen modal, Reach payer, command palette, idle timeout, session restore, pins, Local AI chip/notify, Settings, AI error display, the sign-in page, and direct AI generation (`npm test`; counts in [docs/evidence](docs/evidence/SUMMARY.md)).

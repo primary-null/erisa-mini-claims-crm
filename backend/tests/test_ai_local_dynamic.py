@@ -1,9 +1,12 @@
-"""Warmup-then-generate for claim/dashboard AI on the local (loopback Ollama) runtime."""
+"""Chat Completions integration for both AI routes and optional Ollama warmup."""
 
 from __future__ import annotations
 
 import json
-import threading
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
+from time import monotonic
 
 import httpx
 import pytest
@@ -14,16 +17,6 @@ from app.models.audit import AuditLog
 from app.models.claim import Claim
 from app.models.llm import LlmDeskChoice
 from app.services import ai_service, local_runtime
-from app.services.ai_service import (
-    LOCAL_LLM_UNAVAILABLE,
-    WARMUP_ALREADY_WARM,
-    WARMUP_NOT_APPLICABLE,
-    WARMUP_FAILED,
-    WARMUP_NOT_LOCAL,
-    WARMUP_WARMED,
-    is_local_llm_endpoint,
-    run_with_local_warmup,
-)
 from app.services.importer import import_directory
 from app.services.llm_target import set_llm_desk_choice
 from app.services.local_runtime import clear_runtime_cache
@@ -95,6 +88,8 @@ class OllamaStub:
         path = request.url.path
         if path == "/api/tags":
             kind, mode = "tags", self.tags
+        elif path == "/v1/models":
+            kind, mode = "models", "ok"
         elif path == "/api/generate":
             kind, mode = "generate", self.generate
         elif path.endswith("/chat/completions"):
@@ -111,6 +106,8 @@ class OllamaStub:
             raise ValueError("unexpected probe failure")
         if isinstance(mode, int):
             return httpx.Response(mode, json={"error": "upstream"})
+        if kind == "models":
+            return httpx.Response(200, json={"data": [{"id": "llama3.2:latest"}]})
         if kind == "tags":
             return httpx.Response(200, json={"models": [{"name": "llama3.2:latest"}]})
         if kind == "generate":
@@ -149,104 +146,44 @@ def _assert_non_phi_side_channel(stub: OllamaStub) -> None:
         assert json.loads(req.content) == {"model": "llama3.2", "prompt": "ok", "stream": False}
 
 
-def test_is_local_llm_endpoint(test_settings):
-    for url, expected in [
-        ("http://127.0.0.1:11434/v1", True),
-        ("http://localhost:11434/v1", True),
-        ("http://[::1]:11434/v1", True),
-        ("http://mock-llm.local/v1", False),
-        ("https://api.example.com/v1", False),
-        ("", False),
-    ]:
-        test_settings.llm_base_url = url
-        assert is_local_llm_endpoint(test_settings) is expected, url
-
-
-def test_cold_local_model_warms_then_generates_then_stays_warm(
+def test_detected_ollama_supports_explicit_warmup_and_direct_generation(
     auth_client, db, local_settings, h04_claim_id, monkeypatch
 ):
     stub = OllamaStub()
     _patch_httpx(monkeypatch, stub)
 
-    first = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
-    assert first.status_code == 200, first.text
-    assert first.headers[WARMUP_HEADER] == WARMUP_WARMED
-    body = first.json()
-    # Cash/status still come from the ledger, not the model.
-    assert body["verified_status"] == "In Review"
-    assert body["verified_paid_amount_cents"] == 0
-    assert stub.kinds() == ["tags", "generate", "chat"]
-    _assert_non_phi_side_channel(stub)
+    runtime = auth_client.get("/api/local/runtime").json()
+    assert runtime["ollama_detected"] is True
+    assert runtime["warmup_recommended"] is True
+    assert stub.kinds() == ["models", "tags"]
 
-    # Second click: /api/tags is cached and the model is warm -> straight to chat.
-    stub.calls.clear()
-    second = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
-    assert second.status_code == 200
-    assert second.headers[WARMUP_HEADER] == WARMUP_ALREADY_WARM
-    assert stub.kinds() == ["chat"]
-
-    # Dashboard narrative reuses the same warm model.
-    stub.calls.clear()
+    claim = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
+    assert claim.status_code == 200, claim.text
+    assert claim.json()["verified_status"] == "In Review"
+    assert claim.json()["verified_paid_amount_cents"] == 0
     dash = auth_client.post("/api/dashboard/ai-narrative", json={"month": "2026-11"})
     assert dash.status_code == 200, dash.text
-    assert dash.headers[WARMUP_HEADER] == WARMUP_ALREADY_WARM
-    assert stub.kinds() == ["chat"]
+    assert dash.json()["read_only"] is True
+    assert WARMUP_HEADER not in claim.headers and WARMUP_HEADER not in dash.headers
+    assert stub.kinds() == ["models", "tags", "chat", "chat"]
 
-    warm_states = [
-        (log.details or {}).get("local_warmup")
-        for log in db.scalars(select(AuditLog).where(AuditLog.action.like("ai.%"))).all()
-    ]
-    assert warm_states == [WARMUP_WARMED, WARMUP_ALREADY_WARM, WARMUP_ALREADY_WARM]
+    warmup = auth_client.post("/api/local/warmup")
+    assert warmup.json() == {"ok": True, "llm_model": "llama3.2", "warm": True}
+    assert auth_client.get("/api/local/runtime").json()["warmup_recommended"] is False
+    assert stub.kinds() == ["models", "tags", "chat", "chat", "generate"]
+    _assert_non_phi_side_channel(stub)
     for log in db.scalars(select(AuditLog)).all():
         assert not contains_phi(json.dumps(log.details or {}))
 
 
-def test_dashboard_narrative_warms_cold_model(auth_client, local_settings, monkeypatch):
-    stub = OllamaStub()
-    _patch_httpx(monkeypatch, stub)
-
-    resp = auth_client.post("/api/dashboard/ai-narrative")
-    assert resp.status_code == 200, resp.text
-    assert resp.headers[WARMUP_HEADER] == WARMUP_WARMED
-    assert resp.json()["read_only"] is True
-    assert stub.kinds() == ["tags", "generate", "chat"]
-    _assert_non_phi_side_channel(stub)
-
-
-@pytest.mark.parametrize("mode", ["down", "timeout", 500])
-def test_ollama_warmup_failure_still_calls_chat(
-    auth_client, local_settings, h04_claim_id, monkeypatch, mode
-):
-    stub = OllamaStub(generate=mode)
-    _patch_httpx(monkeypatch, stub)
-
-    for url in (f"/api/claims/{h04_claim_id}/ai-summary", "/api/dashboard/ai-narrative"):
-        clear_runtime_cache()
-        stub.calls.clear()
-        resp = auth_client.post(url)
-        assert resp.status_code == 200, resp.text
-        assert resp.headers[WARMUP_HEADER] == WARMUP_FAILED
-        assert stub.kinds() == ["tags", "generate", "chat"]
-        assert SECRET not in resp.text
-        for marker in PHI_MARKERS:
-            assert marker not in resp.text
-        _assert_non_phi_side_channel(stub)
-
-
-def test_warm_model_but_chat_times_out_is_structured_503(
-    auth_client, local_settings, h04_claim_id, monkeypatch
-):
+def test_chat_timeout_returns_503_without_probes(auth_client, local_settings, monkeypatch):
     stub = OllamaStub(chat="timeout")
     _patch_httpx(monkeypatch, stub)
 
-    resp = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
+    resp = auth_client.post("/api/dashboard/ai-narrative")
     assert resp.status_code == 503
-    detail = resp.json()["detail"]
-    assert detail["code"] == LOCAL_LLM_UNAVAILABLE
-    assert detail["llm_reachable"] is True
-    assert detail["warmup"]["status"] == WARMUP_WARMED
-    assert resp.headers["retry-after"] == "15"
-    assert stub.kinds() == ["tags", "generate", "chat"]
+    assert resp.json()["detail"] == "LLM provider is unreachable or timed out."
+    assert stub.kinds() == ["chat"]
 
 
 @pytest.mark.parametrize("status", [400, 404])
@@ -255,13 +192,10 @@ def test_missing_model_has_actionable_502(
 ):
     set_llm_desk_choice(db, provider="local", model="llama3.1")
     db.commit()
-    stub = OllamaStub(generate=404, chat=404)
-
     def handler(request):
-        upstream = stub(request)
-        if request.url.path == "/v1/chat/completions":
-            return httpx.Response(status, json={"error": {"code": "model_not_found", "message": SECRET}})
-        return upstream
+        assert request.url.path == "/v1/chat/completions"
+        error = {"code": "model_not_found"} if status == 400 else {}
+        return httpx.Response(status, json={"error": {**error, "message": SECRET}})
 
     _patch_httpx(monkeypatch, handler)
     for url in (f"/api/claims/{h04_claim_id}/ai-summary", "/api/dashboard/ai-narrative"):
@@ -282,11 +216,14 @@ def test_openai_server_supports_generation_without_ollama(
     db.commit()
     local_settings.llm_model = model
     local_settings.llm_api_key = SECRET
-    chat_models = []
+    requests = []
+    monkeypatch.setattr(local_runtime, "TAGS_CACHE_TTL_SECONDS", 0)
 
     def handler(request):
+        requests.append(request.url.path)
         if request.url.path == "/api/tags":
             assert "authorization" not in request.headers
+            assert request.extensions["timeout"]["read"] == 2.0
             if tags == "timeout":
                 raise httpx.ReadTimeout("timed out", request=request)
             return httpx.Response(tags)
@@ -296,50 +233,82 @@ def test_openai_server_supports_generation_without_ollama(
             assert not request.content
             return httpx.Response(models_status, json={"data": [{"id": model}]})
         assert request.url.path == "/v1/chat/completions"
-        chat_models.append(json.loads(request.content)["model"])
+        assert request.extensions["timeout"]["read"] == 120.0
+        assert json.loads(request.content)["model"] == model
         return _chat_ok(CLAIM_JSON)
 
     _patch_httpx(monkeypatch, handler)
-    runtime = auth_client.get("/api/local/runtime").json()
-    assert runtime["llm_reachable"] is (True if models_status == 200 else None)
-    assert runtime["warmup_recommended"] is False
+    for _ in range(3):
+        runtime = auth_client.get("/api/local/runtime").json()
+        assert runtime["llm_reachable"] is (True if models_status == 200 else None)
+        assert runtime["ollama_detected"] is False
+        assert runtime["warmup_recommended"] is False
+        resp = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
+        assert resp.status_code == 200, resp.text
+        assert WARMUP_HEADER not in resp.headers
+    assert requests == [
+        "/v1/models", "/api/tags", "/v1/chat/completions",
+        "/v1/models", "/v1/chat/completions",
+        "/v1/models", "/v1/chat/completions",
+    ]
     assert auth_client.post("/api/local/warmup").json() == {
         "ok": True, "llm_model": model, "warm": False,
     }
-    resp = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
-    assert resp.status_code == 200, resp.text
-    assert resp.headers[WARMUP_HEADER] == WARMUP_NOT_APPLICABLE
-    assert chat_models == [model]
+    assert len(requests) == 7
 
 
-def test_unexpected_probe_error_still_generates(
-    auth_client, local_settings, h04_claim_id, monkeypatch
-):
-    stub = OllamaStub(tags="boom")
-    _patch_httpx(monkeypatch, stub)
+def test_hanging_tags_times_out_without_blocking_chat(local_settings):
+    tags_started = Event()
+    release_tags = Event()
+    calls = []
 
-    resp = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
-    assert resp.status_code == 200, resp.text
-    assert resp.headers[WARMUP_HEADER] == WARMUP_NOT_APPLICABLE
-    assert stub.kinds() == ["tags", "chat"]
+    class Handler(BaseHTTPRequestHandler):
+        def send_json(self, payload):
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
+        def do_GET(self):
+            calls.append(self.path)
+            if self.path == "/api/tags":
+                tags_started.set()
+                release_tags.wait(10)
+            elif self.path == "/v1/models":
+                self.send_json({"data": [{"id": "llama3.2"}]})
+            else:
+                self.send_error(404)
 
-def test_remote_endpoint_skips_local_warmup(auth_client, test_settings, h04_claim_id, monkeypatch):
-    test_settings.llm_base_url = "http://mock-llm.local/v1"
-    test_settings.llm_model = "llama3.1"
-    stub = OllamaStub()
-    _patch_httpx(monkeypatch, stub)
+        def do_POST(self):
+            calls.append(self.path)
+            if self.path == "/v1/chat/completions":
+                self.send_json({"choices": [{"message": {"content": "generated"}}]})
+            else:
+                self.send_error(404)
 
-    resp = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
-    assert resp.status_code == 200
-    assert resp.headers[WARMUP_HEADER] == WARMUP_NOT_LOCAL
-    assert stub.kinds() == ["chat"]
-
-    # Remote connection error keeps the legacy plain-string 503.
-    stub.chat = "down"
-    resp = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
-    assert resp.status_code == 503
-    assert resp.json()["detail"] == "LLM provider is unreachable or timed out."
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        listener = Thread(target=server.serve_forever, daemon=True)
+        listener.start()
+        local_settings.llm_base_url = f"http://127.0.0.1:{server.server_port}/v1"
+        try:
+            with ThreadPoolExecutor() as pool:
+                status = pool.submit(local_runtime.get_local_runtime, local_settings)
+                assert tags_started.wait(5)
+                started = monotonic()
+                assert ai_service.call_chat_completions([], settings=local_settings) == "generated"
+                assert not status.done(), "chat should finish while /api/tags is outstanding"
+                runtime = status.result(timeout=4)
+                assert monotonic() - started < 4
+                assert runtime["llm_reachable"] is True
+                assert runtime["ollama_detected"] is False
+                assert local_runtime.get_local_runtime(local_settings)["ollama_detected"] is False
+                assert calls == ["/v1/models", "/api/tags", "/v1/chat/completions"]
+        finally:
+            release_tags.set()
+            server.shutdown()
+            listener.join()
 
 
 def test_unconfigured_keeps_legacy_503_and_makes_no_calls(
@@ -357,79 +326,3 @@ def test_unconfigured_keeps_legacy_503_and_makes_no_calls(
         "LLM endpoint is not configured (set LLM_BASE_URL and LLM_MODEL)."
     )
     assert stub.calls == []
-
-
-def test_concurrent_cold_requests_warm_once(local_settings, monkeypatch):
-    warmup_entered = threading.Event()
-    release_warmup = threading.Event()
-    stub = OllamaStub()
-    inner = stub.__call__
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/generate":
-            warmup_entered.set()
-            assert release_warmup.wait(5)
-        return inner(request)
-
-    _patch_httpx(monkeypatch, handler)
-
-    outcomes: list[str] = []
-    errors: list[BaseException] = []
-
-    def worker() -> None:
-        try:
-            result, outcome = run_with_local_warmup(lambda: "generated", settings=local_settings)
-            assert result == "generated"
-            outcomes.append(outcome.status)
-        except BaseException as exc:  # pragma: no cover - surfaced below
-            errors.append(exc)
-
-    first = threading.Thread(target=worker)
-    first.start()
-    assert warmup_entered.wait(5)
-    second = threading.Thread(target=worker)
-    second.start()
-    release_warmup.set()
-    first.join(5)
-    second.join(5)
-
-    assert not errors
-    assert sorted(outcomes) == sorted([WARMUP_WARMED, WARMUP_ALREADY_WARM])
-    assert len(stub.requests("generate")) == 1
-    assert not ai_service._warmup_single_flight.locked()
-
-
-def test_selected_local_model_is_warmed_and_used_without_restart(
-    auth_client, db, local_settings, h04_claim_id, monkeypatch
-):
-    """Admin switched to qwen2.5-coder:7b in the DB; env still says llama3.2."""
-    set_llm_desk_choice(db, provider="local", model="qwen2.5-coder:7b")
-    db.commit()
-    stub = OllamaStub()
-    _patch_httpx(monkeypatch, stub)
-
-    resp = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
-    assert resp.status_code == 200, resp.text
-    assert resp.headers[WARMUP_HEADER] == WARMUP_WARMED
-    assert resp.json()["model"] == "qwen2.5-coder:7b"
-    assert stub.kinds() == ["tags", "generate", "chat"]
-    (generate,) = stub.requests("generate")
-    assert json.loads(generate.content) == {
-        "model": "qwen2.5-coder:7b",
-        "prompt": "ok",
-        "stream": False,
-    }
-    (chat,) = stub.requests("chat")
-    assert str(chat.url) == "http://127.0.0.1:11434/v1/chat/completions"
-    assert json.loads(chat.content)["model"] == "qwen2.5-coder:7b"
-    assert local_settings.llm_model == "llama3.2"
-
-    # Switch back to llama3.2: it is cold, so it warms on its own (per-model warm state).
-    set_llm_desk_choice(db, provider="local", model="llama3.2")
-    db.commit()
-    stub.calls.clear()
-    again = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
-    assert again.status_code == 200
-    assert again.headers[WARMUP_HEADER] == WARMUP_WARMED
-    assert [json.loads(r.content)["model"] for r in stub.requests("generate")] == ["llama3.2"]
-    assert json.loads(stub.requests("chat")[0].content)["model"] == "llama3.2"

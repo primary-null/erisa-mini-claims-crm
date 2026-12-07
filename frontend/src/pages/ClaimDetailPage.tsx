@@ -170,10 +170,7 @@ export function ClaimDetailPage() {
   });
 
   const aiSummaryMutation = useMutation({
-    mutationFn: async (prepareRuntime: () => Promise<void>) => {
-      await prepareRuntime();
-      return api.generateClaimAiSummary(claimId);
-    },
+    mutationFn: () => api.generateClaimAiSummary(claimId),
     onSuccess: (res) => {
       setAiSummary(res);
       setAiError(null);

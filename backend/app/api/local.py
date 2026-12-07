@@ -75,6 +75,7 @@ class LocalRuntimeOut(BaseModel):
     llm_model: str
     llm_timeout_seconds: int | float
     warmup_recommended: bool
+    ollama_detected: bool
     cache: LocalRuntimeCacheOut
     hardware: LocalHardwareHintOut
     horsepower: Literal["desk", "work", "bulk", "zdr"] = "desk"
@@ -95,7 +96,7 @@ class LocalWarmupOut(BaseModel):
 class LlmCatalogItemOut(BaseModel):
     name: str
     source: Literal["local", "zdr"]
-    tier: Literal["compact", "work", "bulk"]
+    tier: Literal["compact", "work", "bulk"] | None
     parameter_size: str | None
     size_bytes: int | None
     family: str | None
@@ -115,7 +116,7 @@ class LlmModelsOut(BaseModel):
     provider: Literal["local", "zdr"]
     selected_model: str
     zdr_configured: bool
-    llm_reachable: bool
+    llm_reachable: bool | None
     catalog: list[LlmCatalogItemOut]
     cache: LlmCatalogCacheOut
 

@@ -58,7 +58,7 @@ function modelsForHorsepower(
     if (model.source === "zdr") {
       return horsepower === "zdr" && zdrConfigured;
     }
-    return tiers.includes(model.tier);
+    return tiers.includes(model.tier ?? "work");
   });
 }
 

@@ -110,14 +110,11 @@ export function DashboardPage() {
   });
 
   const narrativeMutation = useMutation({
-    mutationFn: async (prepareRuntime: () => Promise<void>) => {
-      await prepareRuntime();
-      return api.generateDashboardAiNarrative(selectedMonth || undefined);
-    },
+    mutationFn: () => api.generateDashboardAiNarrative(selectedMonth || undefined),
   });
 
-  function generateNarrative(prepareRuntime: () => Promise<void>) {
-    narrativeMutation.mutate(prepareRuntime, {
+  function generateNarrative() {
+    narrativeMutation.mutate(undefined, {
       onSuccess: (res) => {
         setNarrative(res);
         setNarrativeError(null);
