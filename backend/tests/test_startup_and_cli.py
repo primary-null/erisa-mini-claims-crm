@@ -83,10 +83,24 @@ def test_cli_seed_users_alias_still_works(empty_db, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["users_created"] == len(DEMO_USERS)
 
 
+def test_plain_import_dir_never_creates_demo_accounts(empty_db, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "SessionLocal", empty_db)
+    assert cli.main(["import-dir", str(DATA_DIR)]) == 0
+    capsys.readouterr()
+    assert _user_count(empty_db) == 0
+
+
+def test_import_dir_failure_does_not_create_demo_accounts(empty_db, monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(cli, "SessionLocal", empty_db)
+    assert cli.main(["import-dir", str(tmp_path), "--with-demo-users"]) == 1
+    capsys.readouterr()
+    assert _user_count(empty_db) == 0
+
+
 def test_readme_flow_import_dir_seeds_demo_users_from_empty_db(empty_db, monkeypatch, capsys):
     monkeypatch.setattr(cli, "SessionLocal", empty_db)
     assert _user_count(empty_db) == 0
-    assert cli.main(["import-dir", str(DATA_DIR)]) == 0
+    assert cli.main(["import-dir", str(DATA_DIR), "--with-demo-users"]) == 0
     capsys.readouterr()
     assert _user_count(empty_db) == len(DEMO_USERS)
 
