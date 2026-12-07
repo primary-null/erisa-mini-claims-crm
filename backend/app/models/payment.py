@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, JSON, String, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.clock import utc_now
@@ -28,8 +28,19 @@ class Payment(Base):
     payment_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
     reference_raw: Mapped[str] = mapped_column(String(128), nullable=False)
-    reference_normalized: Mapped[str] = mapped_column(
-        String(128), unique=True, nullable=False, index=True
+    # Not unique: a same-reference row whose amount, account, claim, or date
+    # differs from the first one is kept as a held conflict instead of dropped.
+    reference_normalized: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    # Import identity: "<reference>|<content hash>" (or "NOREF|<hash>|<n>" for a blank
+    # reference). An identical re-sent row maps to the same key and is skipped. Always set
+    # by the CSV importer; NULL only for rows created outside it.
+    source_key: Mapped[str | None] = mapped_column(
+        String(200), unique=True, nullable=True, index=True
+    )
+    # Import hold flags (see normalization.PAYMENT_HOLD_FLAGS). A flagged payment is held
+    # unmatched and is never auto-reconciled.
+    data_quality_flags: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'")
     )
     is_unmatched: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
     import_batch_id: Mapped[int | None] = mapped_column(
