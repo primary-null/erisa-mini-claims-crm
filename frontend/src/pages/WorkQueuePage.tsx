@@ -40,7 +40,7 @@ const TABS: { id: ClaimView; label: string; description: string }[] = [
     id: "today",
     label: "Work Today",
     description:
-      "Active open claims prioritized by urgent deadlines (0–30 days), missing dates by balance, then standard timelines.",
+      "Active open claims prioritized by urgent deadlines (0–30 days), missing dates by balance, standard timelines, then filed appeals by balance.",
   },
   {
     id: "exceptions",
