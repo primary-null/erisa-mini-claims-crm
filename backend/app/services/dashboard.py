@@ -1,7 +1,6 @@
 """Exact-cent recovery dashboard aggregations."""
 
 from collections import defaultdict
-from datetime import date
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -162,9 +161,8 @@ def compute_recovery_dashboard(
     )
 
 
-def validate_month_param(raw_month: str | None, *, fallback_today: date) -> str | None:
-    """Validate YYYY-MM, or None for all months. fallback_today is unused except for type stability."""
-    del fallback_today
+def validate_month_param(raw_month: str | None) -> str | None:
+    """Validate YYYY-MM, or None for all months."""
     if raw_month is None or not raw_month.strip() or raw_month.strip().lower() == "all":
         return None
     cleaned = raw_month.strip()

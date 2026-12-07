@@ -5,6 +5,7 @@ import logging
 import secrets
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -34,6 +35,7 @@ class Settings(BaseSettings):
 
     app_name: str = "ERISA Recovery Mini Claims CRM"
     database_url: str = "sqlite:///./erisa_crm.db"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     # IANA zone the business runs in. "Today" and appeal deadlines use this zone, not UTC.
     business_tz: str = "America/Chicago"
 
@@ -67,6 +69,11 @@ class Settings(BaseSettings):
     twilio_auth_token: str = ""
     twilio_from_e164: str = ""
     public_base_url: str = "http://127.0.0.1:8000"
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _normalize_log_level(cls, value: str) -> str:
+        return value.strip().upper()
 
     @field_validator("business_tz")
     @classmethod

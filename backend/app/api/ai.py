@@ -16,9 +16,6 @@ from app.schemas.ai import (
     DashboardNarrativeRequest,
 )
 from app.services.ai_service import (
-    LlmBadGatewayError,
-    LlmUnavailableError,
-    RemoteLlmUnavailableError,
     generate_claim_ai_summary,
     generate_dashboard_ai_narrative,
 )
@@ -28,11 +25,6 @@ from app.services.llm_target import SLOT_PRIMARY, SLOT_SECONDARY, resolve_llm_ta
 from app.services.work_queue import get_claim_detail
 
 router = APIRouter(tags=["ai"])
-
-def _remote_unavailable_http(exc: RemoteLlmUnavailableError) -> HTTPException:
-    """ZDR 503: structured detail with a stable `code`; never echoes upstream bodies."""
-    return HTTPException(status_code=503, detail=exc.to_detail())
-
 
 @router.post("/api/claims/{claim_id}/ai-summary", response_model=ClaimAiSummaryOut)
 def claim_ai_summary(
@@ -48,14 +40,7 @@ def claim_ai_summary(
         raise HTTPException(status_code=404, detail="Claim not found")
 
     target = resolve_llm_target(db, settings, user=current_user, slot=SLOT_PRIMARY)
-    try:
-        result = generate_claim_ai_summary(detail, settings=settings, target=target)
-    except RemoteLlmUnavailableError as exc:
-        raise _remote_unavailable_http(exc) from exc
-    except LlmUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except LlmBadGatewayError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    result = generate_claim_ai_summary(detail, settings=settings, target=target)
 
     record_audit_log(
         db,
@@ -83,9 +68,7 @@ def dashboard_ai_narrative(
 ) -> DashboardAiNarrativeOut:
     """Generate a read-only AI narrative for the recovery dashboard."""
     try:
-        resolved_month = validate_month_param(
-            payload.month if payload else None, fallback_today=today
-        )
+        resolved_month = validate_month_param(payload.month if payload else None)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -96,14 +79,7 @@ def dashboard_ai_narrative(
     )
     # Second agent when this user has one (e.g. ZDR beside a local primary), else primary.
     target = resolve_llm_target(db, settings, user=current_user, slot=SLOT_SECONDARY)
-    try:
-        result = generate_dashboard_ai_narrative(dashboard, settings=settings, target=target)
-    except RemoteLlmUnavailableError as exc:
-        raise _remote_unavailable_http(exc) from exc
-    except LlmUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except LlmBadGatewayError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    result = generate_dashboard_ai_narrative(dashboard, settings=settings, target=target)
 
     record_audit_log(
         db,

@@ -1,10 +1,15 @@
 """Tests for CSV importer, data traps, idempotency, and week-2 reconciliation."""
 
 from datetime import date, datetime
+from io import BytesIO
 import json
+import logging
 
+import pytest
+from fastapi import HTTPException, UploadFile
 from sqlalchemy import func, select
 
+from app.api.imports import _read_csv
 from app.core.phi import contains_phi
 from app.models.account import Account
 from app.models.activity import Activity
@@ -229,7 +234,7 @@ def test_synthetic_week2_reconciliation_versioning_and_analyst_preservation(db):
     assert h01_783.expected_amount_cents == 664264
 
 
-def test_api_imports_auth_validation_and_size_limit(client, auth_client, test_settings):
+def test_api_imports_auth_validation_and_size_limit(client, auth_client, test_settings, caplog):
     # Unauthenticated import endpoints return 401
     assert client.post("/api/imports/dir").status_code == 401
     assert client.get("/api/imports/batches").status_code == 401
@@ -251,6 +256,18 @@ def test_api_imports_auth_validation_and_size_limit(client, auth_client, test_se
         "payments.csv",
         "activities.csv",
     ]
+    batch_log, = [record for record in caplog.records if record.name == "app.api.imports"]
+    assert batch_log.levelno == logging.INFO
+    assert f"id={data['id']} source=api counts=" in batch_log.getMessage()
+    assert "accounts.csv" not in batch_log.getMessage()
+
+    missing = auth_client.post("/api/imports")
+    assert missing.status_code == 422
+    assert missing.json() == {"detail": "At least one CSV file is required"}
+
+    duplicate = auth_client.post("/api/imports", files=[*files, files[0]])
+    assert duplicate.status_code == 422
+    assert duplicate.json() == {"detail": "Duplicate CSV category provided: accounts"}
 
     # Missing required columns returns 422
     bad_csv = b"account_id,hospital_name\nH99,Test Hospital\n"
@@ -267,9 +284,41 @@ def test_api_imports_auth_validation_and_size_limit(client, auth_client, test_se
         files=[("files", ("accounts.csv", (DATA_DIR / "accounts.csv").read_bytes(), "text/csv"))],
     )
     assert big_resp.status_code == 413
+    assert big_resp.json() == {"detail": "File accounts.csv exceeds max upload limit (50 bytes)"}
 
 
-def test_api_directory_import_path_validation(auth_client, db, tmp_path, monkeypatch):
+def test_upload_openapi_declares_files(client):
+    spec = client.get("/openapi.json").json()
+    body = spec["paths"]["/api/imports"]["post"]["requestBody"]
+    assert body["required"]
+    reference = body["content"]["multipart/form-data"]["schema"]["$ref"].split("/")[-1]
+    files = spec["components"]["schemas"][reference]["properties"]["files"]
+    assert files["type"] == "array"
+    assert files["items"]["format"] == "binary"
+
+
+def test_upload_reads_only_one_byte_past_limit_when_size_is_unknown():
+    with BytesIO(b"x" * 1000) as stream:
+        upload = UploadFile(stream, filename="accounts.csv")
+        with pytest.raises(HTTPException) as error:
+            _read_csv(upload, "accounts.csv", 50)
+        assert error.value.status_code == 413
+        assert stream.tell() == 51
+
+
+def test_api_directory_import_requires_admin(auth_client, db):
+    response = auth_client.post("/api/imports/dir")
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Admin access required"}
+    assert db.scalar(select(func.count(ImportBatch.id))) == 0
+
+
+def test_api_directory_import_path_validation(client, db, tmp_path, monkeypatch):
+    login = client.post(
+        "/api/auth/login",
+        json={"email": "admin@erisarecovery.com", "password": "AdminDemo!1"},
+    )
+    assert login.status_code == 200
     monkeypatch.chdir(DATA_DIR.parent)
     outside_csv = tmp_path / "accounts.csv"
     outside_csv.write_bytes((DATA_DIR / "accounts.csv").read_bytes())
@@ -281,13 +330,13 @@ def test_api_directory_import_path_validation(auth_client, db, tmp_path, monkeyp
         (DATA_DIR / "accounts.csv", "Import path is not an existing directory."),
     ]
     for path, detail in invalid_paths:
-        response = auth_client.post("/api/imports/dir", json={"path": str(path)})
+        response = client.post("/api/imports/dir", json={"path": str(path)})
         assert response.status_code == 422
         assert response.json() == {"detail": detail}
     assert db.scalar(select(func.count(ImportBatch.id))) == 0
 
     for payload in (None, {}, {"path": None}, {"path": "  "}, {"path": str(DATA_DIR)}):
-        response = auth_client.post("/api/imports/dir", json=payload)
+        response = client.post("/api/imports/dir", json=payload)
         assert response.status_code == 200
         assert response.json()["files_processed"] == [
             "accounts.csv", "claims.csv", "payments.csv", "activities.csv"

@@ -270,3 +270,36 @@ def test_ai_endpoints_401_503_502_and_mocked_success(
     # Zero PHI in audit_logs
     for log in db.scalars(select(AuditLog)).all():
         assert not contains_phi(json.dumps(log.details or {}))
+
+
+def test_model_call_logs_outcomes_without_completion_text(auth_client, test_settings, monkeypatch, caplog):
+    test_settings.llm_base_url = "http://mock-llm.local/v1"
+    test_settings.llm_model = "test-model"
+    completion = "Mock completion text."
+
+    def mock_reply(*args, **kwargs):
+        return completion
+
+    monkeypatch.setattr("app.services.ai_service.call_chat_completions", mock_reply)
+    route = "/api/dashboard/ai-narrative"
+    headers = {"X-Request-ID": "model-log-test"}
+    assert auth_client.post(route, headers=headers).status_code == 200
+
+    completion = ""
+    assert auth_client.post(route, headers=headers).status_code == 200
+
+    from app.services.ai_service import LlmBadGatewayError
+
+    def mock_error(*args, **kwargs):
+        raise LlmBadGatewayError("model call failed")
+
+    monkeypatch.setattr("app.services.ai_service.call_chat_completions", mock_error)
+    assert auth_client.post(route, headers=headers).status_code == 502
+
+    logs = [record for record in caplog.records if record.name == "app.services.ai_service"]
+    assert len(logs) == 3
+    for record, outcome in zip(logs, ("success", "fallback", "error"), strict=True):
+        assert record.request_id == "model-log-test"
+        assert f"route={route} model='test-model' duration_ms=" in record.getMessage()
+        assert record.getMessage().endswith(f"outcome={outcome}")
+    assert "Mock completion text." not in caplog.text

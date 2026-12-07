@@ -24,7 +24,7 @@ def get_recovery_dashboard(
 ) -> DashboardRecoveryOut:
     """Return exact-cent recovery metrics from matched payments and unmatched quarantine."""
     try:
-        resolved_month = validate_month_param(month, fallback_today=today)
+        resolved_month = validate_month_param(month)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

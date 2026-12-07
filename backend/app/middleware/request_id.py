@@ -12,6 +12,7 @@ import logging
 import re
 import uuid
 from contextvars import ContextVar
+from time import perf_counter
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -22,6 +23,7 @@ _MAX_LEN = 128
 _SAFE_TOKEN = re.compile(r"[\x21-\x7e]{1,%d}" % _MAX_LEN)
 
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
+access_logger = logging.getLogger("app.access")
 
 
 def get_request_id() -> str | None:
@@ -83,9 +85,13 @@ class RequestIDMiddleware:
                 inbound = value.decode("latin-1")
                 break
         request_id = resolve_request_id(inbound)
+        started = perf_counter()
+        status_code = 500
 
         async def send_with_request_id(message: Message) -> None:
+            nonlocal status_code
             if message["type"] == "http.response.start":
+                status_code = message["status"]
                 headers = [
                     (k, v)
                     for k, v in message.get("headers") or []
@@ -99,4 +105,12 @@ class RequestIDMiddleware:
         try:
             await self.app(scope, receive, send_with_request_id)
         finally:
-            request_id_var.reset(token)
+            try:
+                # A route template avoids logging identifiers or arbitrary unmatched paths.
+                path = getattr(scope.get("route"), "path", "<unmatched>")
+                access_logger.info(
+                    "%s %s status=%d duration_ms=%.2f",
+                    scope["method"], path, status_code, (perf_counter() - started) * 1000,
+                )
+            finally:
+                request_id_var.reset(token)

@@ -21,8 +21,6 @@ from app.services.llm_target import (
     target_for,
 )
 from app.services.local_runtime import (
-    LocalLlmNotConfiguredError,
-    ModelSelectionError,
     get_local_runtime,
     get_models_envelope,
     select_desk_model,
@@ -179,10 +177,7 @@ def trigger_local_warmup(
 ) -> LocalWarmupOut:
     """Warm this user's slot model (default primary; no claim data). ZDR skips Ollama."""
     target = resolve_llm_target(db, settings, user=current_user, slot=slot)
-    try:
-        result = warmup_local_llm(settings, db=db, target=target)
-    except LocalLlmNotConfiguredError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    result = warmup_local_llm(settings, db=db, target=target)
     return LocalWarmupOut(**result)
 
 
@@ -213,11 +208,6 @@ def select_llm_model(
         )
     except OperationalError as exc:
         raise _catalog_unmigrated(db, exc) from exc
-    except ModelSelectionError as exc:
-        raise HTTPException(
-            status_code=exc.status_code,
-            detail={"error": exc.message, "code": exc.code},
-        ) from exc
 
     record_audit_log(
         db,

@@ -22,7 +22,6 @@ from app.schemas.auth import (
 from app.services.audit import record_audit_log
 from app.services.login_throttle import LoginThrottle
 from app.services.llm_alloc import (
-    LlmAllocError,
     alloc_out_for_user,
     audit_details,
     set_self_primary,
@@ -162,9 +161,6 @@ def patch_me(
     if "llm_alloc" in payload.model_fields_set and payload.llm_alloc is not None:
         try:
             view = set_self_primary(db, settings, user_id=current_user.id, payload=payload.llm_alloc)
-        except LlmAllocError as exc:
-            db.rollback()
-            raise HTTPException(status_code=exc.status_code, detail=exc.to_detail()) from exc
         except OperationalError as exc:
             db.rollback()
             raise HTTPException(

@@ -1,5 +1,14 @@
 """Tests for /health, SQLite PRAGMAs, Argon2 auth, and 401 guards."""
 
+import logging
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from app.db.session import create_app_engine, get_db
 from tests.conftest import sqlite_pragmas
 
 
@@ -17,7 +26,57 @@ def test_health_and_no_secret_leak(client, db):
     assert "llm_api_key" not in data
     # JWT signing secret must never appear in the public health payload
     assert "test-secret-key-for-pytest-only-32bytes" not in resp.text
-    assert set(data) == {"status", "db_ok", "llm_configured"}
+    assert set(data) == {"status", "db_ok", "llm_configured", "schema_current"}
+    assert data["schema_current"] is False
+
+
+def test_readiness_requires_migrations(app_instance, tmp_path):
+    url = f"sqlite:///{(tmp_path / 'readiness.db').as_posix()}"
+    engine = create_app_engine(url)
+
+    def override_db():
+        with Session(engine) as db:
+            yield db
+
+    app_instance.dependency_overrides[get_db] = override_db
+    config = Config()
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    config.set_main_option("sqlalchemy.url", url)
+    try:
+        with TestClient(app_instance) as client:
+            live = client.get("/health")
+            assert live.status_code == 200
+            assert live.json()["db_ok"] is True
+            assert live.json()["schema_current"] is False
+            assert client.get("/health/ready").status_code == 503
+
+            command.upgrade(config, "head")
+            ready = client.get("/health/ready")
+            assert ready.status_code == 200
+            assert ready.json()["schema_current"] is True
+            assert client.get("/health").json()["schema_current"] is True
+    finally:
+        engine.dispose()
+
+
+def test_readiness_reports_unreachable_database(app_instance, tmp_path):
+    engine = create_app_engine(f"sqlite:///{(tmp_path / 'missing' / 'db').as_posix()}")
+
+    def override_db():
+        with Session(engine) as db:
+            yield db
+
+    app_instance.dependency_overrides[get_db] = override_db
+    try:
+        with TestClient(app_instance) as client:
+            live = client.get("/health")
+            assert live.status_code == 200
+            assert live.json()["db_ok"] is False
+            ready = client.get("/health/ready")
+            assert ready.status_code == 503
+            assert ready.json()["schema_current"] is False
+    finally:
+        engine.dispose()
 
 
 def test_auth_login_me_logout_and_401s(client):
@@ -61,8 +120,7 @@ def test_auth_login_me_logout_and_401s(client):
 def test_health_sets_generated_request_id_header(client):
     resp = client.get("/health")
     assert resp.status_code == 200
-    # Request id is a header only; body keys stay exactly the three health fields.
-    assert set(resp.json()) == {"status", "db_ok", "llm_configured"}
+    assert set(resp.json()) == {"status", "db_ok", "llm_configured", "schema_current"}
     rid = resp.headers.get("X-Request-ID")
     assert rid
     assert rid not in resp.text
@@ -87,7 +145,7 @@ def test_health_echoes_safe_request_id(client):
     resp = client.get("/health", headers={"X-Request-ID": "abc-123"})
     assert resp.status_code == 200
     assert resp.headers.get("X-Request-ID") == "abc-123"
-    assert set(resp.json()) == {"status", "db_ok", "llm_configured"}
+    assert set(resp.json()) == {"status", "db_ok", "llm_configured", "schema_current"}
 
 
 def test_unsafe_request_id_is_replaced():
@@ -102,8 +160,6 @@ def test_unsafe_request_id_is_replaced():
 
 
 def test_request_id_bound_to_log_records(client, caplog):
-    import logging
-
     from fastapi import APIRouter
 
     from app.middleware.request_id import request_id_var
@@ -122,11 +178,43 @@ def test_request_id_bound_to_log_records(client, caplog):
         assert resp.headers["X-Request-ID"] == "trace-xyz"
         log.info("outside request")
 
-    inside, outside = caplog.records[-2], caplog.records[-1]
+    inside, outside = [record for record in caplog.records if record.name == log.name]
     assert inside.request_id == "trace-xyz"
     assert outside.request_id == "-"
     # Context is reset after the request completes.
     assert request_id_var.get() is None
+
+
+def test_access_log_excludes_query_string(client, caplog):
+    with caplog.at_level(logging.INFO, logger="app.access"):
+        response = client.get("/health?q=private-search", headers={"X-Request-ID": "log-test"})
+
+    assert response.status_code == 200
+    access, = [record for record in caplog.records if record.name == "app.access"]
+    assert access.request_id == "log-test"
+    assert access.getMessage().startswith("GET /health status=200 duration_ms=")
+    assert "private-search" not in caplog.text
+
+
+def test_unhandled_error_returns_request_id_and_logs_safe_traceback(app_instance, caplog):
+    def fail():
+        private_input = "private-exception-input"
+        raise RuntimeError(private_input)
+
+    app_instance.add_api_route("/__error_probe", fail)
+    origin = "http://127.0.0.1:5173"
+    with TestClient(app_instance) as client:
+        response = client.get("/__error_probe", headers={"Origin": origin})
+
+    assert response.status_code == 500
+    request_id = response.headers["X-Request-ID"]
+    assert response.json() == {"detail": "Internal Server Error", "request_id": request_id}
+    assert response.headers["access-control-allow-origin"] == origin
+    error, = [record for record in caplog.records if record.name == "app.main"]
+    assert error.request_id == request_id
+    assert "Traceback" in error.getMessage()
+    assert "RuntimeError" in error.getMessage()
+    assert "private-exception-input" not in caplog.text
 
 
 def test_blank_jwt_secret_generates_random_per_process_key(caplog):

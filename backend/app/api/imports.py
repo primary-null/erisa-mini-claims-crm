@@ -1,13 +1,13 @@
 """CSV import API endpoints."""
 
+import logging
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy.orm import Session, selectinload
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy import select
-from starlette.datastructures import UploadFile
+from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_admin, get_current_user
 from app.core.config import Settings, get_settings, resolve_repo_data_dir
 from app.db.session import get_db
 from app.models.importing import ImportBatch
@@ -22,30 +22,50 @@ from app.services.importer import (
 )
 
 router = APIRouter(prefix="/api/imports", tags=["imports"])
+logger = logging.getLogger(__name__)
+
+
+def _read_csv(upload: UploadFile, filename: str, limit: int) -> bytes:
+    content = bytearray()
+    if upload.size is None or upload.size <= limit:
+        while chunk := upload.file.read(min(64 * 1024, limit - len(content) + 1)):
+            content.extend(chunk)
+            if len(content) > limit:
+                break
+        else:
+            return bytes(content)
+    raise HTTPException(
+        status_code=413,
+        detail=f"File {filename} exceeds max upload limit ({limit} bytes)",
+    )
+
+
+def _batch_response(db: Session, batch: ImportBatch) -> ImportBatchOut:
+    logger.info("import batch id=%s source=%s counts=%s", batch.id, batch.source, batch.summary)
+    loaded = db.scalar(
+        select(ImportBatch)
+        .options(selectinload(ImportBatch.issues))
+        .where(ImportBatch.id == batch.id)
+    )
+    return ImportBatchOut.model_validate(loaded)
 
 
 @router.post("", response_model=ImportBatchOut)
-async def upload_csv_import(
-    request: Request,
+def upload_csv_import(
+    files: list[UploadFile] = File(...),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> ImportBatchOut:
     """Import 1-4 multipart CSV files in accounts -> claims -> payments -> activities order."""
-    form = await request.form()
     inputs: list[CsvInput] = []
+    categories: set[str] = set()
 
-    for field_name, value in form.multi_items():
-        if not isinstance(value, UploadFile):
-            continue
-        raw_bytes = await value.read()
-        if len(raw_bytes) > settings.max_upload_file_bytes:
-            raise HTTPException(
-                status_code=413,
-                detail=f"File {value.filename or field_name} exceeds max upload limit ({settings.max_upload_file_bytes} bytes)",
-            )
-        filename = value.filename or f"{field_name}.csv"
-        category = classify_csv_payload(filename, raw_bytes, field_name=field_name)
+    # FastAPI closes all multipart uploads when the request exits.
+    for upload in files:
+        raw_bytes = _read_csv(upload, upload.filename or "files", settings.max_upload_file_bytes)
+        filename = upload.filename or "files.csv"
+        category = classify_csv_payload(filename, raw_bytes, field_name="files")
         if category is None:
             raise HTTPException(
                 status_code=422,
@@ -54,6 +74,9 @@ async def upload_csv_import(
                     "activities in the filename or header row."
                 ),
             )
+        if category in categories:
+            raise HTTPException(status_code=422, detail=f"Duplicate CSV category provided: {category}")
+        categories.add(category)
         inputs.append(CsvInput(category=category, filename=filename, content=raw_bytes))
 
     try:
@@ -69,18 +92,13 @@ async def upload_csv_import(
             detail=str(exc),
         ) from exc
 
-    loaded = db.scalar(
-        select(ImportBatch)
-        .options(selectinload(ImportBatch.issues))
-        .where(ImportBatch.id == batch.id)
-    )
-    return ImportBatchOut.model_validate(loaded)
+    return _batch_response(db, batch)
 
 
 @router.post("/dir", response_model=ImportBatchOut)
 def import_from_directory(
     payload: ImportDirRequest | None = None,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> ImportBatchOut:
     """Run the unified directory importer (CLI parity)."""
@@ -115,12 +133,7 @@ def import_from_directory(
             detail=str(exc),
         ) from exc
 
-    loaded = db.scalar(
-        select(ImportBatch)
-        .options(selectinload(ImportBatch.issues))
-        .where(ImportBatch.id == batch.id)
-    )
-    return ImportBatchOut.model_validate(loaded)
+    return _batch_response(db, batch)
 
 
 @router.get("/batches", response_model=list[ImportBatchOut])

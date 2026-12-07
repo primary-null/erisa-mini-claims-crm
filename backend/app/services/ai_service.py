@@ -4,6 +4,7 @@ import json
 import logging
 import re
 from datetime import date, datetime
+from time import perf_counter
 from typing import Any
 from urllib.parse import urlparse
 
@@ -455,6 +456,31 @@ def _is_safe_display_name(name: str) -> bool:
     return bool(name) and scrub_phi(name) == name and not _USD_IN_TEXT.search(name)
 
 
+def _log_ai_call(route: str, model: str, duration_ms: float, outcome: str) -> None:
+    logger.info(
+        "ai call route=%s model=%r duration_ms=%.2f outcome=%s",
+        route, model, duration_ms, outcome,
+    )
+
+
+def _call_for_brief(
+    route: str,
+    messages: list[dict[str, str]],
+    settings: Settings,
+    http_client: httpx.Client | None,
+    target: LlmTarget,
+) -> tuple[str | None, float]:
+    started = perf_counter()
+    try:
+        raw = call_chat_completions(
+            messages, settings=settings, http_client=http_client, target=target
+        )
+    except Exception:
+        _log_ai_call(route, target.model, (perf_counter() - started) * 1000, "error")
+        raise
+    return raw, (perf_counter() - started) * 1000
+
+
 def generate_claim_ai_summary(
     detail: ClaimDetailOut,
     *,
@@ -465,17 +491,17 @@ def generate_claim_ai_summary(
     """Build PHI-scrubbed prompt, query LLM, and return structured read-only summary."""
     active = target or env_local_target(settings)
     messages = build_claim_prompt_messages(detail)
-    raw = call_chat_completions(
-        messages, settings=settings, http_client=http_client, target=active
-    )
+    route = "/api/claims/{claim_id}/ai-summary"
+    raw, duration_ms = _call_for_brief(route, messages, settings, http_client, active)
     parsed = _parse_json_or_fallback(raw)
 
     summary = parsed.get("summary") if parsed else _plain_text_reply(raw)
     bullets = _model_text_list(parsed.get("bullets"))
     next_steps = _model_text_list(parsed.get("next_steps"))
-    if not isinstance(summary, str) or not summary.strip() or advisory_conflicts_with_ledger(
+    fallback = not isinstance(summary, str) or not summary.strip() or advisory_conflicts_with_ledger(
         [summary, *bullets, *next_steps], detail
-    ):
+    )
+    if fallback:
         summary, bullets, next_steps = _fallback_claim_summary(detail)
     else:
         aliases = {_CLAIM_HOSPITAL_ALIAS: detail.account.hospital_name}
@@ -485,6 +511,7 @@ def generate_claim_ai_summary(
         bullets = [_clean_model_text(item, aliases) for item in bullets]
         next_steps = [_clean_model_text(item, aliases) for item in next_steps]
 
+    _log_ai_call(route, active.model, duration_ms, "fallback" if fallback else "success")
     return ClaimAiSummaryOut(
         claim_id=detail.id,
         summary=summary,
@@ -511,21 +538,24 @@ def generate_dashboard_ai_narrative(
     """Build PHI-free dashboard prompt, query LLM, and return read-only executive narrative."""
     active = target or env_local_target(settings)
     messages, aliases = _build_dashboard_prompt(dashboard)
-    raw = call_chat_completions(
-        messages, settings=settings, http_client=http_client, target=active
-    )
+    route = "/api/dashboard/ai-narrative"
+    raw, duration_ms = _call_for_brief(route, messages, settings, http_client, active)
     parsed = _parse_json_or_fallback(raw)
 
     narrative = parsed.get("narrative") if parsed else _plain_text_reply(raw)
     highlights = _model_text_list(parsed.get("highlights"))
-    if not isinstance(narrative, str) or not narrative.strip() or advisory_conflicts_with_dashboard(
-        [narrative, *highlights], dashboard
-    ):
+    fallback = (
+        not isinstance(narrative, str)
+        or not narrative.strip()
+        or advisory_conflicts_with_dashboard([narrative, *highlights], dashboard)
+    )
+    if fallback:
         narrative, highlights = _fallback_dashboard_narrative(dashboard)
     else:
         narrative = _clean_model_text(narrative, aliases)
         highlights = [_clean_model_text(item, aliases) for item in highlights]
 
+    _log_ai_call(route, active.model, duration_ms, "fallback" if fallback else "success")
     return DashboardAiNarrativeOut(
         month=dashboard.month,
         narrative=narrative,
