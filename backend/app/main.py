@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect
 
 from app.api.activities import router as activities_router
+from app.api.ai import router as ai_router
 from app.api.auth import router as auth_router
 from app.api.claims import router as claims_router
 from app.api.dashboard import router as dashboard_router
@@ -49,6 +50,7 @@ def create_app() -> FastAPI:
     app.include_router(claims_router)
     app.include_router(activities_router)
     app.include_router(dashboard_router)
+    app.include_router(ai_router)
     return app
 
 
