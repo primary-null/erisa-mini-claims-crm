@@ -41,19 +41,71 @@ def test_work_queue_401s_views_and_sorting(client, auth_client, db, app_instance
         if item["days_until_deadline"] is not None:
             assert item["days_until_deadline"] >= 0
 
-    # Verify exact bucket ordering:
-    # 0: 0 <= days <= 30 (asc days, desc remaining_owed_cents)
-    # 1: days is None (desc remaining_owed_cents)
-    # 2: days > 30 (asc days, desc remaining_owed_cents)
-    def sort_tuple(item: dict) -> tuple[int, int, int, int]:
-        d = item["days_until_deadline"]
-        if d is not None and 0 <= d <= 30:
-            return (0, d, -item["remaining_owed_cents"], item["id"])
-        if d is None:
-            return (1, 0, -item["remaining_owed_cents"], item["id"])
-        return (2, d, -item["remaining_owed_cents"], item["id"])
-
-    assert items == sorted(items, key=sort_tuple)
+    # Exact expected Work Today order at FIXED_TEST_TODAY (2026-12-07), derived by hand from
+    # data/claims.csv + data/payments.csv:
+    #   Bucket 0: urgent 0..30d (days_until_deadline asc, remaining_owed_cents desc)
+    #   Bucket 1: missing/sentinel denial_received_date (remaining_owed_cents desc)
+    #   Bucket 2: standard >30d (days_until_deadline asc, remaining_owed_cents desc)
+    expected_today_order = [
+        # Bucket 0: urgent (0 <= days <= 30)
+        ("H05", "5918666"),  # drd 2026-06-14 -> 4d, $1,840.00
+        ("H02", "3292609"),  # drd 2026-06-20 -> 10d, $32,422.64
+        ("H02", "1895285"),  # drd 2026-06-29 -> 19d, $5,688.13 ($6,588.13 - $900.00 paid)
+        # Bucket 1: missing / sentinel denial_received_date (NULL deadline), remaining desc
+        ("H01", "4582760"),  # sentinel 1999-01-01, $42,382.61
+        ("H03", "8074056"),  # sentinel 01/01/1900, $33,521.63
+        ("H03", "9526367"),  # blank, $32,403.96
+        # Bucket 2: standard (>30d), days asc then remaining desc
+        ("H06", "1775358"),  # 2026-07-12
+        ("H04", "8668152"),  # 2026-07-16
+        ("H06", "3119377"),  # 2026-07-17
+        ("H02", "8629464"),  # 2026-07-30
+        ("H04", "5212785"),  # 2026-07-31
+        ("H04", "7738390"),  # 2026-08-04
+        ("H03", "7224277"),  # 2026-08-08
+        ("H02", "3397841"),  # 2026-08-11
+        ("H08", "1761249"),  # 2026-08-18
+        ("H01", "1378824"),  # 2026-08-19
+        ("H08", "8551281"),  # 2026-08-20
+        ("H03", "4247881"),  # 2026-08-21
+        ("H07", "5939077"),  # 2026-08-28
+        ("H01", "7837256"),  # 2026-08-29
+        ("H05", "4325707"),  # 2026-08-31
+        ("H06", "4164891"),  # 2026-09-03
+        ("H03", "6375514"),  # 2026-09-05
+        ("H04", "7837256"),  # 2026-09-07
+        ("H02", "7155522"),  # 2026-09-08 tie: $21,012.90 > $6,085.31
+        ("H06", "5063965"),  # 2026-09-08 tie: $6,085.31
+        ("H04", "9896783"),  # 2026-09-10 tie: $24,643.13
+        ("H04", "4923755"),  # 2026-09-10 tie: $8,566.29
+        ("H03", "9631249"),  # 2026-09-10 tie: $4,661.88
+        ("H01", "7657979"),  # 2026-09-10 tie: $0.00 remaining ($45,194.37 expected & paid)
+        ("H03", "8385165"),  # 2026-09-12
+        ("H04", "9805287"),  # 2026-09-13
+        ("H03", "9268948"),  # 2026-09-14 tie: $30,493.73 > $6,280.00
+        ("H05", "3601158"),  # 2026-09-14 tie: $6,280.00 ($9,480.00 - $3,200.00 paid)
+        ("H05", "8507796"),  # 2026-09-25
+        ("H03", "4540133"),  # 2026-09-26 tie: $10,211.77 > $6,825.57 remaining
+        ("H02", "3298254"),  # 2026-09-26 tie: $6,825.57 ($11,375.95 - $4,550.38 paid)
+        ("H06", "6726174"),  # 2026-09-27 tie: $53,261.52 > $19,475.60
+        ("H08", "8276243"),  # 2026-09-27 tie: $19,475.60
+        ("H05", "4526941"),  # 2026-10-04
+        ("H02", "9561460"),  # 2026-10-12
+        ("H02", "6486899"),  # 2026-10-15
+        ("H02", "9857682"),  # 2026-10-16
+        ("H08", "2413339"),  # 2026-10-19
+        ("H07", "7279503"),  # 2026-10-22
+        ("H02", "7801254"),  # 2026-10-24
+        ("H08", "6362939"),  # 2026-10-27
+        ("H08", "4951947"),  # 2026-11-14
+        ("H01", "8783911"),  # 2026-11-17
+        ("H01", "3768150"),  # 2026-11-20
+        ("H07", "3958292"),  # 2026-11-24
+        ("H04", "8721248"),  # 2026-11-30
+        ("H01", "6438975"),  # 2026-12-03 tie: $12,563.56 > $1,539.93
+        ("H06", "4373741"),  # 2026-12-03 tie: $1,539.93
+    ]
+    assert [(it["account_id"], it["normalized_claim_number"]) for it in items] == expected_today_order
 
     # Sentinel-date claims (NULL deadline) must appear in bucket 1, NOT bucket 0 or expired
     null_deadline_keys = {
