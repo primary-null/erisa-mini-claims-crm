@@ -368,7 +368,7 @@ def test_blank_claim_keys_utc_offsets_and_malformed_rows(db):
     codes = {i.code for i in db.scalars(select(ImportIssue).where(ImportIssue.batch_id == batch_messy.id))}
     assert "BLANK_CLAIM_NUMBER" in codes
     assert "EXTRA_CSV_FIELDS" in codes
-    assert "INVALID_PAYMENT_FIELD" in codes
+    assert "INVALID_PAYMENT_AMOUNT" in codes
 
     blank_claims = db.scalars(
         select(Claim).where(Claim.account_id == "H01", Claim.normalized_claim_number == "")
@@ -461,6 +461,7 @@ def test_unseen_weekly_csv_bad_rows_are_row_level(db):
 
     # Reordered + extra header columns, one garbage DOS, one garbage denial_date,
     # one garbage denial_received_date, and one clean row in the same file.
+    # A bad non-key cell never drops the claim: it is stored NULL and flagged.
     weekly = (
         "status,claim_number,account_id,payer_name,patient_ref,date_of_service,billed_amount,"
         "expected_amount,denial_date,denial_received_date,denial_reason,next_follow_up,created_at,"
@@ -482,17 +483,21 @@ def test_unseen_weekly_csv_bad_rows_are_row_level(db):
         source="cli",
     )
     assert batch.status == "completed"
-    assert batch.summary["claims_inserted"] == 2
-    assert batch.summary["claims_skipped_error"] == 2
-    assert db.scalar(select(func.count(Claim.id))) == claims_before + 2
+    assert batch.summary["claims_inserted"] == 4
+    assert batch.summary["claims_skipped_error"] == 0
+    assert db.scalar(select(func.count(Claim.id))) == claims_before + 4
 
     def get(cn: str) -> Claim | None:
         return db.scalar(
             select(Claim).where(Claim.account_id == "H01", Claim.normalized_claim_number == cn)
         )
 
-    assert get("WK3BADDOS") is None
-    assert get("WK3BADDEN") is None
+    bad_dos = get("WK3BADDOS")
+    assert bad_dos.date_of_service is None
+    assert "INVALID_DATE_OF_SERVICE" in bad_dos.data_quality_flags
+    bad_den = get("WK3BADDEN")
+    assert bad_den.denial_date is None
+    assert "INVALID_DENIAL_DATE" in bad_den.data_quality_flags
     drd = get("WK3BADDRD")
     assert drd is not None
     assert drd.appeal_deadline is None
@@ -500,11 +505,12 @@ def test_unseen_weekly_csv_bad_rows_are_row_level(db):
     good = get("WK3GOOD")
     assert good is not None
     assert good.appeal_deadline is not None
-    assert "MISSING_OR_INVALID_DENIAL_RECEIVED_DATE" not in (good.data_quality_flags or [])
+    assert good.data_quality_flags == []
 
     issues = db.scalars(select(ImportIssue).where(ImportIssue.batch_id == batch.id)).all()
-    bad_keys = {i.entity_key for i in issues if i.code == "INVALID_CLAIM_FIELD"}
-    assert bad_keys == {"H01/WK3BADDOS", "H01/WK3BADDEN"}
+    by_code = {(i.code, i.entity_key) for i in issues}
+    assert ("INVALID_DATE_OF_SERVICE", "H01/WK3BADDOS") in by_code
+    assert ("INVALID_DENIAL_DATE", "H01/WK3BADDEN") in by_code
 
 
 def test_detached_matched_payment_relinks_when_claim_id_was_cleared(db):

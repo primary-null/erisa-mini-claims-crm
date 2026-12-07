@@ -2,11 +2,12 @@
 
 from collections import Counter
 import csv
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import date, datetime
 import hashlib
 import io
 from pathlib import Path
+import re
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -22,15 +23,19 @@ from app.models.payer import Payer
 from app.models.payment import Payment
 from app.services.audit import record_audit_log
 from app.services.normalization import (
-    VALID_ACTIVITY_TYPES,
-    VALID_CLAIM_STATUSES,
+    PAYMENT_HOLD_FLAGS,
+    canonical_activity_type,
+    canonical_claim_status,
+    enum_key,
     evaluate_denial_received_and_deadline,
     merge_claim_flags,
+    normalize_account_id,
     normalize_payer,
     normalize_payment_reference,
     parse_currency_cents,
     parse_date_flexible,
     parse_datetime_flexible,
+    payment_source_key,
     usable_normalized_claim_number,
 )
 
@@ -57,6 +62,12 @@ REQUIRED_COLUMNS: dict[str, set[str]] = {
 
 IMPORT_ORDER = ("accounts", "claims", "payments", "activities")
 
+# A claim row whose created_at cannot be parsed is still kept, but it sorts before every
+# dated version: any dated re-send supersedes it and it never overwrites a dated claim.
+UNDATED_CLAIM_VERSION = datetime(1900, 1, 1)
+
+PLACEHOLDER_HOSPITAL_PREFIX = "Unknown account"
+
 
 class ImportValidationError(ValueError):
     """Raised when uploaded/input CSV files fail structural validation."""
@@ -80,16 +91,32 @@ def classify_csv_filename(filename: str) -> str | None:
     return None
 
 
+def normalize_header(raw: str) -> str:
+    """``Account ID`` / ``account-id`` / `` ACCOUNT_ID `` -> ``account_id``."""
+    return re.sub(r"[\s\-]+", "_", raw.strip().lstrip("\ufeff").strip()).lower()
+
+
+def _decode_csv(content: bytes) -> str:
+    """UTF-8 (BOM optional); Excel's Windows-1252 exports fall back to cp1252/latin-1."""
+    try:
+        return content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    try:
+        return content.decode("cp1252")
+    except UnicodeDecodeError:
+        return content.decode("latin-1")
+
+
 def classify_csv_headers(content: bytes) -> str | None:
     """Determine CSV category from required header names when the filename is generic."""
-    try:
-        text = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return None
+    text = _decode_csv(content)
     first_line = next((line for line in text.splitlines() if line.strip()), "")
     if not first_line:
         return None
-    headers = {h.strip() for h in next(csv.reader(io.StringIO(first_line))) if h and h.strip()}
+    headers = {
+        normalize_header(h) for h in next(csv.reader(io.StringIO(first_line))) if h and h.strip()
+    }
     matches = [category for category, required in REQUIRED_COLUMNS.items() if required <= headers]
     if len(matches) == 1:
         return matches[0]
@@ -106,20 +133,25 @@ def classify_csv_payload(filename: str, content: bytes, field_name: str | None =
 
 
 def _parse_csv_rows(csv_input: CsvInput) -> list[tuple[int, dict[str, str]]]:
-    """Decode UTF-8 BOM CSV, skip blank lines, and validate required headers."""
-    try:
-        text = csv_input.content.decode("utf-8-sig")
-    except UnicodeDecodeError as exc:
-        raise ImportValidationError(
-            f"{csv_input.filename}: file must be valid UTF-8"
-        ) from exc
+    """Decode the CSV, normalize headers, skip blank lines, and validate required headers.
 
-    reader = csv.DictReader(io.StringIO(text))
+    Rows with more cells than headers are returned as ``None`` (malformed) unless every
+    surplus cell is blank, which is just a trailing comma.
+    """
+    text = _decode_csv(csv_input.content)
+
+    # Skip leading blank lines so the first non-empty line is the header.
+    lines = text.splitlines(keepends=True)
+    leading_blank = 0
+    while lines and not lines[0].strip():
+        lines.pop(0)
+        leading_blank += 1
+    reader = csv.DictReader(io.StringIO("".join(lines)))
     if not reader.fieldnames:
         raise ImportValidationError(f"{csv_input.filename}: missing CSV header row")
 
-    normalized_headers = [h.strip() for h in reader.fieldnames if h is not None]
-    header_set = set(normalized_headers)
+    reader.fieldnames = [normalize_header(h) if h is not None else "" for h in reader.fieldnames]
+    header_set = {h for h in reader.fieldnames if h}
     required = REQUIRED_COLUMNS[csv_input.category]
     missing = sorted(required - header_set)
     if missing:
@@ -128,14 +160,16 @@ def _parse_csv_rows(csv_input: CsvInput) -> list[tuple[int, dict[str, str]]]:
         )
 
     rows: list[tuple[int, dict[str, str] | None]] = []
-    for row_num, raw_row in enumerate(reader, start=2):
-        if None in raw_row or any(isinstance(value, list) for value in raw_row.values()):
+    for raw_row in reader:
+        row_num = reader.line_num + leading_blank
+        extra = raw_row.pop(None, None)
+        if extra and any(str(cell).strip() for cell in extra):
             rows.append((row_num, None))
             continue
         cleaned_row = {
-            k.strip(): (v if v is not None else "")
+            k: (v if isinstance(v, str) else "")
             for k, v in raw_row.items()
-            if k is not None
+            if k
         }
         if all(not val.strip() for val in cleaned_row.values()):
             continue
@@ -154,12 +188,35 @@ def _get_or_create_payer(db: Session, raw_payer_name: str) -> Payer:
         )
         db.add(payer)
         db.flush()
-    elif not payer.is_unknown and display_name != payer.name and not (
-        display_name.isupper() or display_name.islower()
-    ):
-        # Prefer mixed-case canonical display name when encountered
-        payer.name = display_name
+    # An existing payer's display name is never renamed by import: matching is on the
+    # case/whitespace-insensitive key, and the first clean spelling stays canonical.
     return payer
+
+
+class _AccountResolver:
+    """Resolve CSV account ids to stored account ids, case- and whitespace-insensitively."""
+
+    def __init__(self, db: Session) -> None:
+        self.db = db
+        self._cache: dict[str, str | None] = {}
+
+    def resolve(self, raw: str | None) -> tuple[str, bool]:
+        """Return (account id to store/compare, account exists)."""
+        key = normalize_account_id(raw)
+        if not key:
+            return ("", False)
+        if key not in self._cache:
+            stored = key if self.db.get(Account, key) is not None else None
+            if stored is None:
+                stored = self.db.scalar(
+                    select(Account.id).where(func.upper(func.trim(Account.id)) == key).limit(1)
+                )
+            self._cache[key] = stored
+        stored = self._cache[key]
+        return (stored or key, stored is not None)
+
+    def remember(self, account_id: str) -> None:
+        self._cache[normalize_account_id(account_id)] = account_id
 
 
 def _matched_paid_cents_for_claim(db: Session, claim_id: int) -> int:
@@ -181,6 +238,14 @@ def refresh_claim_cash_flags(db: Session, claim: Claim) -> None:
         expected_amount_cents=claim.expected_amount_cents,
         matched_paid_cents=paid_cents,
     )
+
+
+def _cell(raw: str | None, limit: int = 40) -> str:
+    """Quote a raw cell for an issue message, trimmed and capped so free text never floods it."""
+    text = " ".join((raw or "").split())
+    if len(text) > limit:
+        text = text[: limit - 3] + "..."
+    return repr(text)
 
 
 def _add_issue(
@@ -212,6 +277,7 @@ def _import_accounts(
     batch: ImportBatch,
     csv_input: CsvInput,
     summary: dict[str, int],
+    accounts: _AccountResolver,
 ) -> None:
     for row_num, row in _parse_csv_rows(csv_input):
         if row is None:
@@ -226,30 +292,124 @@ def _import_accounts(
                 message="Row has extra columns; skipped.",
             )
             continue
-        account_id = row["account_id"].strip()
+        account_id, exists = accounts.resolve(row["account_id"])
         if not account_id:
-            raise ImportValidationError(f"{csv_input.filename}: blank account_id")
-        hospital_name = row["hospital_name"].strip()
-        city = row["city"].strip()
-        state = row["state"].strip()
+            _add_issue(
+                db,
+                batch=batch,
+                file_name=csv_input.filename,
+                row_number=row_num,
+                severity="error",
+                code="BLANK_ACCOUNT_ID",
+                entity_key=None,
+                message="Account row has a blank account_id; skipped.",
+            )
+            continue
+        hospital_name = " ".join(row["hospital_name"].split())
+        city = " ".join(row["city"].split())
+        state = " ".join(row["state"].split())
 
-        existing = db.get(Account, account_id)
-        if existing is None:
+        if not exists:
             db.add(
                 Account(
                     id=account_id,
-                    hospital_name=hospital_name,
+                    hospital_name=hospital_name or f"{PLACEHOLDER_HOSPITAL_PREFIX} {account_id}",
                     city=city,
                     state=state,
                 )
             )
+            db.flush()
+            accounts.remember(account_id)
             summary["accounts_inserted"] += 1
         else:
-            existing.hospital_name = hospital_name
+            existing = db.get(Account, account_id)
+            if hospital_name:
+                existing.hospital_name = hospital_name
             existing.city = city
             existing.state = state
             summary["accounts_updated"] += 1
+            # A placeholder created for an unknown account is now a real account.
+            for claim in db.scalars(select(Claim).where(Claim.account_id == account_id)):
+                if "UNKNOWN_ACCOUNT" in (claim.data_quality_flags or []):
+                    claim.data_quality_flags = [
+                        f for f in claim.data_quality_flags if f != "UNKNOWN_ACCOUNT"
+                    ]
     db.flush()
+
+
+
+
+@dataclass
+class _RowFlags:
+    """Collect data-quality flags for one CSV row, logging one import issue per flag."""
+
+    db: Session
+    batch: ImportBatch
+    file_name: str
+    row_number: int
+    entity_key: str
+    flags: list[str] = field(default_factory=list)
+
+    def flag(self, code: str, message: str, *, severity: str = "warning") -> None:
+        if code not in self.flags:
+            self.flags.append(code)
+        _add_issue(
+            self.db,
+            batch=self.batch,
+            file_name=self.file_name,
+            row_number=self.row_number,
+            severity=severity,
+            code=code,
+            entity_key=self.entity_key,
+            message=message,
+        )
+
+
+def _optional_date(row: dict[str, str], column: str, flag_code: str, rf: _RowFlags) -> date | None:
+    """Parse a non-key date cell; garbage becomes NULL plus a flag instead of dropping the row."""
+    raw = row[column]
+    try:
+        return parse_date_flexible(raw)
+    except ValueError:
+        rf.flag(flag_code, f"Unparseable {column} {_cell(raw)}; stored as blank and flagged.")
+        return None
+
+
+def _optional_amount(row: dict[str, str], column: str, rf: _RowFlags) -> int | None:
+    """Parse a claim amount cell; garbage returns None plus an INVALID_AMOUNT flag."""
+    raw = row[column]
+    try:
+        return parse_currency_cents(raw)
+    except ValueError:
+        rf.flag("INVALID_AMOUNT", f"Unparseable {column} {_cell(raw)}; flagged for review.")
+        return None
+
+
+_CLAIM_SOURCE_FIELDS = (
+    "raw_claim_number",
+    "patient_ref",
+    "payer_id",
+    "date_of_service",
+    "billed_amount_cents",
+    "expected_amount_cents",
+    "denial_date",
+    "denial_received_date",
+    "appeal_deadline",
+    "denial_reason",
+    "next_follow_up",
+    "source_created_at",
+    "status",
+)
+
+
+def _claim_snapshot(claim: Claim) -> tuple:
+    return tuple(getattr(claim, name) for name in _CLAIM_SOURCE_FIELDS)
+
+
+def _is_placeholder_account(account: Account | None) -> bool:
+    return account is not None and account.hospital_name == (
+        f"{PLACEHOLDER_HOSPITAL_PREFIX} {account.id}"
+    )
 
 
 def _import_claims(
@@ -257,217 +417,84 @@ def _import_claims(
     batch: ImportBatch,
     csv_input: CsvInput,
     summary: dict[str, int],
+    accounts: _AccountResolver,
 ) -> set[int]:
     touched_claim_ids: set[int] = set()
+    file_name = csv_input.filename
 
     for row_num, row in _parse_csv_rows(csv_input):
         if row is None:
             _add_issue(
                 db,
                 batch=batch,
-                file_name=csv_input.filename,
+                file_name=file_name,
                 row_number=row_num,
                 severity="error",
                 code="EXTRA_CSV_FIELDS",
                 entity_key=None,
-                message="Row has extra columns; skipped.",
+                message="Row has more cells than the header (unquoted comma?); skipped.",
             )
             summary["claims_skipped_error"] += 1
             continue
-        account_id = row["account_id"].strip()
+
+        # --- Identity: the only reason a claim row may be rejected.
+        account_id, account_known = accounts.resolve(row["account_id"])
         raw_cn = row["claim_number"]
         norm_cn = usable_normalized_claim_number(raw_cn)
-        entity_key = f"{account_id}/{norm_cn or '(blank)'}"
-        if not norm_cn:
+        entity_key = f"{account_id or '(blank)'}/{norm_cn or '(blank)'}"
+        if not account_id or not norm_cn:
+            missing = "account_id" if not account_id else "claim_number"
             _add_issue(
                 db,
                 batch=batch,
-                file_name=csv_input.filename,
+                file_name=file_name,
                 row_number=row_num,
                 severity="error",
-                code="BLANK_CLAIM_NUMBER",
+                code="BLANK_ACCOUNT_ID" if not account_id else "BLANK_CLAIM_NUMBER",
                 entity_key=entity_key,
-                message="Blank claim_number cannot be used as a composite key; claim skipped.",
+                message=f"Blank {missing} cannot be used as a composite key; claim skipped.",
             )
             summary["claims_skipped_error"] += 1
             continue
 
-        if db.get(Account, account_id) is None:
-            _add_issue(
-                db,
-                batch=batch,
-                file_name=csv_input.filename,
-                row_number=row_num,
-                severity="error",
-                code="UNKNOWN_ACCOUNT",
-                entity_key=entity_key,
-                message=f"Account {account_id!r} not found; claim skipped.",
-            )
-            summary["claims_skipped_error"] += 1
-            continue
-
-        try:
-            dos = parse_date_flexible(row["date_of_service"])
-            billed_cents = parse_currency_cents(row["billed_amount"])
-            expected_cents = parse_currency_cents(row["expected_amount"])
-            denial_date = parse_date_flexible(row["denial_date"])
-            denial_received_date, appeal_deadline, invalid_drd = (
-                evaluate_denial_received_and_deadline(row["denial_received_date"])
-            )
-            next_follow_up = parse_date_flexible(row["next_follow_up"])
-            source_created_at = parse_datetime_flexible(row["created_at"])
-        except ValueError as exc:
-            _add_issue(
-                db,
-                batch=batch,
-                file_name=csv_input.filename,
-                row_number=row_num,
-                severity="error",
-                code="INVALID_CLAIM_FIELD",
-                entity_key=entity_key,
-                message=str(exc),
-            )
-            summary["claims_skipped_error"] += 1
-            continue
-
-        incoming_status = row["status"].strip()
-        if incoming_status not in VALID_CLAIM_STATUSES:
-            _add_issue(
-                db,
-                batch=batch,
-                file_name=csv_input.filename,
-                row_number=row_num,
-                severity="error",
-                code="INVALID_CLAIM_STATUS",
-                entity_key=entity_key,
-                message=f"Unknown claim status {incoming_status!r}.",
-            )
-            summary["claims_skipped_error"] += 1
-            continue
-
-        payer = _get_or_create_payer(db, row["payer_name"])
-        structural_flags: list[str] = []
-
-        if invalid_drd:
-            structural_flags.append("MISSING_OR_INVALID_DENIAL_RECEIVED_DATE")
-            _add_issue(
-                db,
-                batch=batch,
-                file_name=csv_input.filename,
-                row_number=row_num,
-                severity="warning",
-                code="MISSING_OR_INVALID_DENIAL_RECEIVED_DATE",
-                entity_key=entity_key,
-                message=f"Blank or sentinel denial_received_date ({row['denial_received_date']!r}); appeal_deadline set to NULL.",
-            )
-
-        if (denial_date and dos and denial_date < dos) or (
-            denial_received_date and denial_date and denial_received_date < denial_date
-        ):
-            structural_flags.append("IMPOSSIBLE_DATE_ORDER")
-            _add_issue(
-                db,
-                batch=batch,
-                file_name=csv_input.filename,
-                row_number=row_num,
-                severity="warning",
-                code="IMPOSSIBLE_DATE_ORDER",
-                entity_key=entity_key,
-                message="Chronological date anomaly (denial_date < date_of_service or denial_received_date < denial_date); claim ingested.",
-            )
-
-        if payer.is_unknown:
-            structural_flags.append("MISSING_PAYER")
-            _add_issue(
-                db,
-                batch=batch,
-                file_name=csv_input.filename,
-                row_number=row_num,
-                severity="warning",
-                code="MISSING_PAYER",
-                entity_key=entity_key,
-                message="Blank payer_name normalized to Unknown Payer.",
-            )
-
-        if expected_cents > billed_cents:
-            structural_flags.append("EXPECTED_EXCEEDS_BILLED")
-            _add_issue(
-                db,
-                batch=batch,
-                file_name=csv_input.filename,
-                row_number=row_num,
-                severity="warning",
-                code="EXPECTED_EXCEEDS_BILLED",
-                entity_key=entity_key,
-                message="expected_amount exceeds billed_amount.",
-            )
-
-        if billed_cents <= 0 or expected_cents < 0:
-            structural_flags.append("INVALID_AMOUNT")
-            _add_issue(
-                db,
-                batch=batch,
-                file_name=csv_input.filename,
-                row_number=row_num,
-                severity="warning",
-                code="INVALID_AMOUNT",
-                entity_key=entity_key,
-                message="Non-positive billed_amount or negative expected_amount.",
-            )
-
-        existing = db.scalar(
-            select(Claim).where(
-                Claim.account_id == account_id,
-                Claim.normalized_claim_number == norm_cn,
-            )
-        )
-
-        if existing is None:
-            claim = Claim(
-                account_id=account_id,
-                raw_claim_number=raw_cn.strip(),
-                normalized_claim_number=norm_cn,
-                patient_ref=row["patient_ref"].strip(),
-                payer_id=payer.id,
-                date_of_service=dos,
-                billed_amount_cents=billed_cents,
-                expected_amount_cents=expected_cents,
-                denial_date=denial_date,
-                denial_received_date=denial_received_date,
-                appeal_deadline=appeal_deadline,
-                denial_reason=row["denial_reason"].strip(),
-                status=incoming_status,
-                next_follow_up=next_follow_up,
-                source_created_at=source_created_at,
-                data_quality_flags=merge_claim_flags(
-                    [],
-                    structural_flags=structural_flags,
-                    status=incoming_status,
-                    expected_amount_cents=expected_cents,
-                    matched_paid_cents=0,
-                ),
-            )
-            db.add(claim)
-            db.flush()
-            db.add(
-                ClaimStatusHistory(
-                    claim_id=claim.id,
-                    changed_by_user_id=None,
-                    previous_status=None,
-                    new_status=incoming_status,
-                    reason="Initial CSV import",
-                    source="import",
-                    changed_at=utc_now(),
+        existing = (
+            db.scalar(
+                select(Claim).where(
+                    Claim.account_id == account_id,
+                    Claim.normalized_claim_number == norm_cn,
                 )
             )
-            touched_claim_ids.add(claim.id)
-            summary["claims_inserted"] += 1
-        else:
+            if account_known
+            else None
+        )
+
+        # --- Version ordering first, so stale rows log no field-level noise.
+        try:
+            source_created_at: datetime | None = parse_datetime_flexible(row["created_at"])
+        except ValueError:
+            source_created_at = None
+        if existing is not None:
+            if source_created_at is None:
+                _add_issue(
+                    db,
+                    batch=batch,
+                    file_name=file_name,
+                    row_number=row_num,
+                    severity="warning",
+                    code="UNDATED_CLAIM_VERSION_SKIPPED",
+                    entity_key=entity_key,
+                    message=(
+                        f"Unparseable created_at {_cell(row['created_at'])} cannot be ordered "
+                        "against the stored version; existing claim kept unchanged."
+                    ),
+                )
+                summary["claims_skipped_stale"] += 1
+                continue
             if source_created_at < existing.source_created_at:
                 _add_issue(
                     db,
                     batch=batch,
-                    file_name=csv_input.filename,
+                    file_name=file_name,
                     row_number=row_num,
                     severity="info",
                     code="STALE_CLAIM_VERSION_SKIPPED",
@@ -480,88 +507,229 @@ def _import_claims(
                 summary["claims_skipped_stale"] += 1
                 continue
 
-            has_manual_override = (
-                db.scalar(
-                    select(ClaimStatusHistory.id).where(
-                        ClaimStatusHistory.claim_id == existing.id,
-                        ClaimStatusHistory.source == "manual",
-                    )
+        rf = _RowFlags(db, batch, file_name, row_num, entity_key)
+
+        if not account_known:
+            db.add(
+                Account(
+                    id=account_id,
+                    hospital_name=f"{PLACEHOLDER_HOSPITAL_PREFIX} {account_id}",
+                    city="",
+                    state="",
                 )
-                is not None
+            )
+            db.flush()
+            accounts.remember(account_id)
+        if not account_known or _is_placeholder_account(db.get(Account, account_id)):
+            rf.flag(
+                "UNKNOWN_ACCOUNT",
+                f"Account {account_id!r} is not in any imported accounts file; claim kept under a "
+                "placeholder account until the account row arrives.",
             )
 
-            existing.raw_claim_number = raw_cn.strip()
-            existing.patient_ref = row["patient_ref"].strip()
-            existing.payer_id = payer.id
-            existing.date_of_service = dos
+        if source_created_at is None:
+            rf.flag(
+                "INVALID_CREATED_AT",
+                f"Unparseable created_at {_cell(row['created_at'])}; claim kept and ordered "
+                "before any dated version.",
+            )
+            source_created_at = UNDATED_CLAIM_VERSION
+
+        # --- Non-key fields: bad cells become NULL (or keep the stored value) plus a flag.
+        dos = _optional_date(row, "date_of_service", "INVALID_DATE_OF_SERVICE", rf)
+        denial_date = _optional_date(row, "denial_date", "INVALID_DENIAL_DATE", rf)
+        next_follow_up = _optional_date(row, "next_follow_up", "INVALID_NEXT_FOLLOW_UP", rf)
+        denial_received_date, appeal_deadline, invalid_drd = evaluate_denial_received_and_deadline(
+            row["denial_received_date"]
+        )
+        if invalid_drd:
+            rf.flag(
+                "MISSING_OR_INVALID_DENIAL_RECEIVED_DATE",
+                f"Blank or sentinel denial_received_date ({_cell(row['denial_received_date'])}); "
+                "appeal_deadline set to NULL.",
+            )
+        billed_cents = _optional_amount(row, "billed_amount", rf)
+        expected_cents = _optional_amount(row, "expected_amount", rf)
+
+        raw_status = row["status"]
+        incoming_status = canonical_claim_status(raw_status)
+        if incoming_status is None:
+            kept = "its current status" if existing is not None else "status New"
+            rf.flag(
+                "INVALID_CLAIM_STATUS",
+                f"Unknown claim status {_cell(raw_status)}; claim kept with {kept}.",
+            )
+
+        payer = _get_or_create_payer(db, row["payer_name"])
+        if payer.is_unknown:
+            rf.flag("MISSING_PAYER", "Blank payer_name normalized to Unknown Payer.")
+
+        if (denial_date and dos and denial_date < dos) or (
+            denial_received_date and denial_date and denial_received_date < denial_date
+        ):
+            rf.flag(
+                "IMPOSSIBLE_DATE_ORDER",
+                "Chronological date anomaly (denial_date < date_of_service or "
+                "denial_received_date < denial_date); claim ingested.",
+            )
+
+        if billed_cents is not None and expected_cents is not None and expected_cents > billed_cents:
+            rf.flag("EXPECTED_EXCEEDS_BILLED", "expected_amount exceeds billed_amount.")
+        if (billed_cents is not None and billed_cents <= 0) or (
+            expected_cents is not None and expected_cents < 0
+        ):
+            rf.flag("INVALID_AMOUNT", "Non-positive billed_amount or negative expected_amount.")
+
+        if existing is None:
+            status = incoming_status or "New"
+            expected_value = expected_cents if expected_cents is not None else 0
+            claim = Claim(
+                account_id=account_id,
+                raw_claim_number=raw_cn.strip(),
+                normalized_claim_number=norm_cn,
+                patient_ref=row["patient_ref"].strip(),
+                payer_id=payer.id,
+                date_of_service=dos,
+                billed_amount_cents=billed_cents if billed_cents is not None else 0,
+                expected_amount_cents=expected_value,
+                denial_date=denial_date,
+                denial_received_date=denial_received_date,
+                appeal_deadline=appeal_deadline,
+                denial_reason=row["denial_reason"].strip(),
+                status=status,
+                next_follow_up=next_follow_up,
+                source_created_at=source_created_at,
+                data_quality_flags=merge_claim_flags(
+                    [],
+                    structural_flags=rf.flags,
+                    status=status,
+                    expected_amount_cents=expected_value,
+                    matched_paid_cents=0,
+                ),
+            )
+            db.add(claim)
+            db.flush()
+            db.add(
+                ClaimStatusHistory(
+                    claim_id=claim.id,
+                    changed_by_user_id=None,
+                    previous_status=None,
+                    new_status=status,
+                    reason="Initial CSV import",
+                    source="import",
+                    changed_at=utc_now(),
+                )
+            )
+            touched_claim_ids.add(claim.id)
+            summary["claims_inserted"] += 1
+            continue
+
+        has_manual_override = (
+            db.scalar(
+                select(ClaimStatusHistory.id).where(
+                    ClaimStatusHistory.claim_id == existing.id,
+                    ClaimStatusHistory.source == "manual",
+                )
+            )
+            is not None
+        )
+        before = _claim_snapshot(existing)
+
+        existing.raw_claim_number = raw_cn.strip()
+        existing.patient_ref = row["patient_ref"].strip()
+        existing.payer_id = payer.id
+        existing.date_of_service = dos
+        if billed_cents is not None:
             existing.billed_amount_cents = billed_cents
+        if expected_cents is not None:
             existing.expected_amount_cents = expected_cents
-            existing.denial_date = denial_date
-            existing.denial_received_date = denial_received_date
-            existing.appeal_deadline = appeal_deadline
-            existing.denial_reason = row["denial_reason"].strip()
-            existing.next_follow_up = next_follow_up
-            existing.source_created_at = source_created_at
+        existing.denial_date = denial_date
+        existing.denial_received_date = denial_received_date
+        existing.appeal_deadline = appeal_deadline
+        existing.denial_reason = row["denial_reason"].strip()
+        existing.next_follow_up = next_follow_up
+        existing.source_created_at = source_created_at
 
-            if has_manual_override:
-                if incoming_status != existing.status:
-                    _add_issue(
-                        db,
-                        batch=batch,
-                        file_name=csv_input.filename,
-                        row_number=row_num,
-                        severity="info",
-                        code="STATUS_CONFLICT_PRESERVED_ANALYST_STATUS",
-                        entity_key=entity_key,
-                        message=(
-                            f"Preserved analyst status {existing.status!r} instead of CSV status "
-                            f"{incoming_status!r}."
-                        ),
-                    )
-            elif incoming_status != existing.status:
-                if existing.status == "Denied - Final":
-                    _add_issue(
-                        db,
-                        batch=batch,
-                        file_name=csv_input.filename,
-                        row_number=row_num,
-                        severity="info",
-                        code="DENIED_FINAL_CSV_STATUS_PRESERVED",
-                        entity_key=entity_key,
-                        message=(
-                            f"Preserved Denied - Final instead of CSV status {incoming_status!r}. "
-                            "An analyst must reopen with a written reason."
-                        ),
-                    )
-                else:
-                    prev_status = existing.status
-                    existing.status = incoming_status
-                    db.add(
-                        ClaimStatusHistory(
-                            claim_id=existing.id,
-                            changed_by_user_id=None,
-                            previous_status=prev_status,
-                            new_status=incoming_status,
-                            reason="Updated by newer CSV import",
-                            source="import",
-                            changed_at=utc_now(),
-                        )
-                    )
-
-            paid_cents = _matched_paid_cents_for_claim(db, existing.id)
-            existing.data_quality_flags = merge_claim_flags(
-                existing.data_quality_flags,
-                structural_flags=structural_flags,
-                status=existing.status,
-                expected_amount_cents=existing.expected_amount_cents,
-                matched_paid_cents=paid_cents,
+        if incoming_status is None or incoming_status == existing.status:
+            pass
+        elif has_manual_override:
+            _add_issue(
+                db,
+                batch=batch,
+                file_name=file_name,
+                row_number=row_num,
+                severity="info",
+                code="STATUS_CONFLICT_PRESERVED_ANALYST_STATUS",
+                entity_key=entity_key,
+                message=(
+                    f"Preserved analyst status {existing.status!r} instead of CSV status "
+                    f"{incoming_status!r}."
+                ),
             )
+        elif existing.status == "Denied - Final":
+            _add_issue(
+                db,
+                batch=batch,
+                file_name=file_name,
+                row_number=row_num,
+                severity="info",
+                code="DENIED_FINAL_CSV_STATUS_PRESERVED",
+                entity_key=entity_key,
+                message=(
+                    f"Preserved Denied - Final instead of CSV status {incoming_status!r}. "
+                    "An analyst must reopen with a written reason."
+                ),
+            )
+        else:
+            prev_status = existing.status
+            existing.status = incoming_status
+            db.add(
+                ClaimStatusHistory(
+                    claim_id=existing.id,
+                    changed_by_user_id=None,
+                    previous_status=prev_status,
+                    new_status=incoming_status,
+                    reason="Updated by newer CSV import",
+                    source="import",
+                    changed_at=utc_now(),
+                )
+            )
+
+        paid_cents = _matched_paid_cents_for_claim(db, existing.id)
+        existing.data_quality_flags = merge_claim_flags(
+            existing.data_quality_flags,
+            structural_flags=rf.flags,
+            status=existing.status,
+            expected_amount_cents=existing.expected_amount_cents,
+            matched_paid_cents=paid_cents,
+        )
+        # The optimistic-concurrency version moves only when the claim actually changed, so
+        # an identical weekly re-send never 409s an analyst who is mid-edit.
+        if _claim_snapshot(existing) != before:
             existing.version = int(existing.version or 0) + 1
-            touched_claim_ids.add(existing.id)
-            summary["claims_updated"] += 1
+            summary["claims_changed"] += 1
+        touched_claim_ids.add(existing.id)
+        summary["claims_updated"] += 1
 
     db.flush()
     return touched_claim_ids
+
+
+_PAYMENT_HOLD_MESSAGES = {
+    "INVALID_PAYMENT_DATE": (
+        "Unparseable payment_date {raw_date}; payment held unmatched with the import date "
+        "as a placeholder until an analyst reviews it."
+    ),
+    "MISSING_PAYMENT_REFERENCE": (
+        "Blank payment reference; payment held unmatched (no reference to deduplicate on) "
+        "until an analyst reviews it."
+    ),
+    "NEGATIVE_PAYMENT": (
+        "Negative amount (reversal or recoupment); held unmatched and excluded from verified "
+        "cash until an analyst attaches it."
+    ),
+    "ZERO_PAYMENT": "$0.00 payment held unmatched and excluded from verified cash.",
+}
 
 
 def _import_payments(
@@ -569,91 +737,136 @@ def _import_payments(
     batch: ImportBatch,
     csv_input: CsvInput,
     summary: dict[str, int],
+    accounts: _AccountResolver,
 ) -> set[int]:
     touched_claim_ids: set[int] = set()
+    file_name = csv_input.filename
+    placeholder_date = (batch.created_at or utc_now()).date()
+    no_reference_seen: Counter[str] = Counter()
 
     for row_num, row in _parse_csv_rows(csv_input):
         if row is None:
             _add_issue(
                 db,
                 batch=batch,
-                file_name=csv_input.filename,
+                file_name=file_name,
                 row_number=row_num,
                 severity="error",
                 code="EXTRA_CSV_FIELDS",
                 entity_key=None,
-                message="Row has extra columns; skipped.",
+                message="Row has more cells than the header (unquoted comma?); skipped.",
             )
+            summary["payments_rejected"] += 1
             continue
-        account_id = row["account_id"].strip()
+        account_id, _ = accounts.resolve(row["account_id"])
         raw_cn = row["claim_number"]
         usable_cn = usable_normalized_claim_number(raw_cn)
         norm_cn = usable_cn or ""
-        raw_ref = row["reference"].strip()
+        raw_ref = " ".join(row["reference"].split())
         norm_ref = normalize_payment_reference(raw_ref)
-        entity_key = f"{account_id}/{norm_cn or '(blank)'}/{norm_ref}"
+        entity_key = f"{account_id or '(blank)'}/{norm_cn or '(blank)'}/{norm_ref or '(blank)'}"
 
-        if not norm_ref:
+        try:
+            amount_cents = parse_currency_cents(row["amount"])
+        except ValueError:
             _add_issue(
                 db,
                 batch=batch,
-                file_name=csv_input.filename,
+                file_name=file_name,
                 row_number=row_num,
                 severity="error",
-                code="MISSING_PAYMENT_REFERENCE",
+                code="INVALID_PAYMENT_AMOUNT",
                 entity_key=entity_key,
-                message="Payment reference is blank; skipped.",
+                message=(
+                    f"Unparseable payment amount {_cell(row['amount'])}; no cash value can be "
+                    "recorded, so the row was rejected. Correct and re-send it."
+                ),
             )
+            summary["payments_rejected"] += 1
             continue
 
-        existing_payment = db.scalar(
-            select(Payment).where(Payment.reference_normalized == norm_ref)
-        )
-        if existing_payment is not None:
+        hold_flags: list[str] = []
+        raw_date = " ".join(row["payment_date"].split())
+        try:
+            payment_date = parse_date_flexible(raw_date)
+        except ValueError:
+            payment_date = None
+        if payment_date is None:
+            hold_flags.append("INVALID_PAYMENT_DATE")
+            date_key = f"raw:{raw_date.upper()}"
+        else:
+            date_key = payment_date.isoformat()
+        if not norm_ref:
+            hold_flags.append("MISSING_PAYMENT_REFERENCE")
+        if amount_cents < 0:
+            hold_flags.append("NEGATIVE_PAYMENT")
+        elif amount_cents == 0:
+            hold_flags.append("ZERO_PAYMENT")
+
+        key_args = {
+            "reference_normalized": norm_ref,
+            "account_id": account_id,
+            "normalized_claim_number": norm_cn,
+            "amount_cents": amount_cents,
+            "date_key": date_key,
+        }
+        if norm_ref:
+            source_key = payment_source_key(**key_args)
+        else:
+            content_key = payment_source_key(**key_args)
+            occurrence = no_reference_seen[content_key]
+            no_reference_seen[content_key] += 1
+            source_key = payment_source_key(**key_args, occurrence=occurrence)
+
+        if db.scalar(select(Payment.id).where(Payment.source_key == source_key)) is not None:
             _add_issue(
                 db,
                 batch=batch,
-                file_name=csv_input.filename,
+                file_name=file_name,
                 row_number=row_num,
                 severity="warning",
                 code="DUPLICATE_PAYMENT_REFERENCE",
-                entity_key=norm_ref,
-                message=f"Duplicate payment reference {norm_ref!r} ignored.",
+                entity_key=norm_ref or entity_key,
+                message=(
+                    f"Identical re-sent payment {norm_ref or '(blank reference)'} "
+                    "(same account, claim, amount, and date) ignored."
+                ),
             )
             summary["payments_skipped_duplicate"] += 1
             continue
 
-        try:
-            payment_date = parse_date_flexible(row["payment_date"])
-            if payment_date is None:
-                raise ValueError("Missing payment_date")
-            amount_cents = parse_currency_cents(row["amount"])
-        except ValueError as exc:
-            _add_issue(
-                db,
-                batch=batch,
-                file_name=csv_input.filename,
-                row_number=row_num,
-                severity="error",
-                code="INVALID_PAYMENT_FIELD",
-                entity_key=entity_key,
-                message=str(exc),
+        conflict_message = None
+        if norm_ref:
+            prior = db.scalar(
+                select(Payment)
+                .where(Payment.reference_normalized == norm_ref)
+                .order_by(Payment.id)
+                .limit(1)
             )
-            continue
+            if prior is not None:
+                comparisons = (
+                    (
+                        "account",
+                        normalize_account_id(prior.account_id) == normalize_account_id(account_id),
+                    ),
+                    ("claim", prior.normalized_claim_number == norm_cn),
+                    ("amount", prior.amount_cents == amount_cents),
+                    ("date", payment_date is not None and prior.payment_date == payment_date),
+                )
+                differs = [label for label, same in comparisons if not same]
+                hold_flags.append("PAYMENT_REFERENCE_CONFLICT")
+                conflict_message = (
+                    f"Reference {norm_ref} was already imported with a different "
+                    f"{', '.join(differs) or 'content'}; this row is held unmatched for review "
+                    "and the first payment is unchanged."
+                )
 
         claim = None
-        if usable_cn:
-            claim = db.scalar(
-                select(Claim).where(
-                    Claim.account_id == account_id,
-                    Claim.normalized_claim_number == usable_cn,
-                )
-            )
-        else:
+        if not usable_cn:
             _add_issue(
                 db,
                 batch=batch,
-                file_name=csv_input.filename,
+                file_name=file_name,
                 row_number=row_num,
                 severity="error",
                 code="BLANK_CLAIM_NUMBER",
@@ -663,6 +876,13 @@ def _import_payments(
                     "from automatic reconciliation."
                 ),
             )
+        elif not hold_flags and account_id:
+            claim = db.scalar(
+                select(Claim).where(
+                    Claim.account_id == account_id,
+                    Claim.normalized_claim_number == usable_cn,
+                )
+            )
 
         is_unmatched = claim is None
         payment = Payment(
@@ -670,28 +890,55 @@ def _import_payments(
             account_id=account_id,
             raw_claim_number=raw_cn.strip(),
             normalized_claim_number=norm_cn,
-            payment_date=payment_date,
+            payment_date=payment_date or placeholder_date,
             amount_cents=amount_cents,
             reference_raw=raw_ref,
             reference_normalized=norm_ref,
+            source_key=source_key,
+            data_quality_flags=hold_flags,
             is_unmatched=is_unmatched,
             import_batch_id=batch.id,
         )
         db.add(payment)
         db.flush()
 
-        if is_unmatched:
-            summary["payments_unmatched"] += 1
+        for flag in hold_flags:
+            message = (
+                conflict_message
+                if flag == "PAYMENT_REFERENCE_CONFLICT"
+                else _PAYMENT_HOLD_MESSAGES[flag].format(raw_date=_cell(raw_date))
+            )
             _add_issue(
                 db,
                 batch=batch,
-                file_name=csv_input.filename,
+                file_name=file_name,
                 row_number=row_num,
                 severity="warning",
-                code="UNMATCHED_PAYMENT",
+                code=flag,
                 entity_key=entity_key,
-                message=f"Orphan payment {norm_ref} quarantined (no matching claim {account_id}/{norm_cn}).",
+                message=message,
             )
+        if hold_flags:
+            summary["payments_held"] += 1
+        if "PAYMENT_REFERENCE_CONFLICT" in hold_flags:
+            summary["payments_conflicts"] += 1
+
+        if is_unmatched:
+            summary["payments_unmatched"] += 1
+            if not hold_flags:
+                _add_issue(
+                    db,
+                    batch=batch,
+                    file_name=file_name,
+                    row_number=row_num,
+                    severity="warning",
+                    code="UNMATCHED_PAYMENT",
+                    entity_key=entity_key,
+                    message=(
+                        f"Orphan payment {norm_ref} quarantined "
+                        f"(no matching claim {account_id}/{norm_cn})."
+                    ),
+                )
         else:
             summary["payments_matched"] += 1
             touched_claim_ids.add(claim.id)
@@ -705,7 +952,11 @@ def _reconcile_unmatched_payments(
     batch: ImportBatch,
     summary: dict[str, int],
 ) -> set[int]:
-    """Auto-link quarantined or detached payments if matching claims now exist."""
+    """Auto-link quarantined or detached payments if matching claims now exist.
+
+    Payments held with an import hold flag (bad date, blank reference, negative or zero
+    amount, reference conflict) are never auto-linked; an analyst attaches them.
+    """
     touched_claim_ids: set[int] = set()
     unmatched_payments = db.scalars(
         select(Payment).where(
@@ -716,9 +967,11 @@ def _reconcile_unmatched_payments(
     for payment in unmatched_payments:
         if not payment.normalized_claim_number:
             continue
+        if set(payment.data_quality_flags or []) & PAYMENT_HOLD_FLAGS:
+            continue
         claim = db.scalar(
             select(Claim).where(
-                Claim.account_id == payment.account_id,
+                func.upper(Claim.account_id) == normalize_account_id(payment.account_id),
                 Claim.normalized_claim_number == payment.normalized_claim_number,
             )
         )
@@ -746,49 +999,55 @@ def _import_activities(
     batch: ImportBatch,
     csv_input: CsvInput,
     summary: dict[str, int],
+    accounts: _AccountResolver,
 ) -> None:
     occurrence_counter: Counter[tuple[str, str, str, str, str, str]] = Counter()
+    file_name = csv_input.filename
+
+    def reject(row_num: int, code: str, entity_key: str | None, message: str) -> None:
+        _add_issue(
+            db,
+            batch=batch,
+            file_name=file_name,
+            row_number=row_num,
+            severity="error",
+            code=code,
+            entity_key=entity_key,
+            message=message,
+        )
+        summary["activities_skipped_error"] += 1
 
     for row_num, row in _parse_csv_rows(csv_input):
         if row is None:
-            _add_issue(
-                db,
-                batch=batch,
-                file_name=csv_input.filename,
-                row_number=row_num,
-                severity="error",
-                code="EXTRA_CSV_FIELDS",
-                entity_key=None,
-                message="Row has extra columns; skipped.",
+            reject(
+                row_num,
+                "EXTRA_CSV_FIELDS",
+                None,
+                "Row has more cells than the header (unquoted comma?); skipped.",
             )
             continue
-        account_id = row["account_id"].strip()
+        account_id, _ = accounts.resolve(row["account_id"])
         norm_cn = usable_normalized_claim_number(row["claim_number"])
-        entity_key = f"{account_id}/{norm_cn or '(blank)'}"
-        if not norm_cn:
-            _add_issue(
-                db,
-                batch=batch,
-                file_name=csv_input.filename,
-                row_number=row_num,
-                severity="error",
-                code="BLANK_CLAIM_NUMBER",
-                entity_key=entity_key,
-                message="Activity has a blank claim_number; skipped.",
+        entity_key = f"{account_id or '(blank)'}/{norm_cn or '(blank)'}"
+        if not account_id or not norm_cn:
+            missing = "account_id" if not account_id else "claim_number"
+            reject(
+                row_num,
+                "BLANK_ACCOUNT_ID" if not account_id else "BLANK_CLAIM_NUMBER",
+                entity_key,
+                f"Activity has a blank {missing}; skipped.",
             )
             continue
 
-        activity_type = row["type"].strip()
-        if activity_type not in VALID_ACTIVITY_TYPES:
-            _add_issue(
-                db,
-                batch=batch,
-                file_name=csv_input.filename,
-                row_number=row_num,
-                severity="error",
-                code="INVALID_ACTIVITY_TYPE",
-                entity_key=entity_key,
-                message=f"Invalid activity type {activity_type!r}.",
+        raw_type = row["type"]
+        activity_type = canonical_activity_type(raw_type)
+        if activity_type is None:
+            reject(
+                row_num,
+                "INVALID_ACTIVITY_TYPE",
+                entity_key,
+                f"Unknown activity type {_cell(raw_type)} (expected Call, Email, Chat, or "
+                "Note); activity skipped.",
             )
             continue
 
@@ -796,20 +1055,17 @@ def _import_activities(
             activity_date = parse_date_flexible(row["activity_date"])
             if activity_date is None:
                 raise ValueError("Missing activity_date")
-        except ValueError as exc:
-            _add_issue(
-                db,
-                batch=batch,
-                file_name=csv_input.filename,
-                row_number=row_num,
-                severity="error",
-                code="INVALID_ACTIVITY_DATE",
-                entity_key=entity_key,
-                message=str(exc),
+        except ValueError:
+            reject(
+                row_num,
+                "INVALID_ACTIVITY_DATE",
+                entity_key,
+                f"Missing or unparseable activity_date {_cell(row['activity_date'])}; "
+                "activity skipped.",
             )
             continue
 
-        author_name = row["author"].strip()
+        author_name = " ".join(row["author"].split())
         note = row["note"].strip()
 
         fp_key = (
@@ -843,14 +1099,27 @@ def _import_activities(
             _add_issue(
                 db,
                 batch=batch,
-                file_name=csv_input.filename,
+                file_name=file_name,
                 row_number=row_num,
                 severity="warning",
                 code="UNMATCHED_ACTIVITY",
                 entity_key=entity_key,
                 message=f"No matching claim for activity on {entity_key}; skipped.",
             )
+            summary["activities_skipped_error"] += 1
             continue
+
+        if enum_key(raw_type) != enum_key(activity_type):
+            _add_issue(
+                db,
+                batch=batch,
+                file_name=file_name,
+                row_number=row_num,
+                severity="info",
+                code="ACTIVITY_TYPE_NORMALIZED",
+                entity_key=entity_key,
+                message=f"Activity type {_cell(raw_type)} mapped to {activity_type!r}.",
+            )
 
         note_lower = note.lower()
         if (activity_type == "Call" and note_lower.startswith("emailed")) or (
@@ -859,7 +1128,7 @@ def _import_activities(
             _add_issue(
                 db,
                 batch=batch,
-                file_name=csv_input.filename,
+                file_name=file_name,
                 row_number=row_num,
                 severity="info",
                 code="ACTIVITY_TYPE_NOTE_MISMATCH",
@@ -906,14 +1175,19 @@ def import_csv_inputs(
         "accounts_updated": 0,
         "claims_inserted": 0,
         "claims_updated": 0,
+        "claims_changed": 0,
         "claims_skipped_stale": 0,
         "claims_skipped_error": 0,
         "payments_matched": 0,
         "payments_unmatched": 0,
+        "payments_held": 0,
+        "payments_conflicts": 0,
         "payments_skipped_duplicate": 0,
+        "payments_rejected": 0,
         "payments_reconciled": 0,
         "activities_inserted": 0,
         "activities_skipped_duplicate": 0,
+        "activities_skipped_error": 0,
     }
 
     batch = ImportBatch(
@@ -929,15 +1203,20 @@ def import_csv_inputs(
         db.add(batch)
         db.flush()
 
+        accounts = _AccountResolver(db)
         touched_claim_ids: set[int] = set()
         if "accounts" in by_category:
-            _import_accounts(db, batch, by_category["accounts"], summary)
+            _import_accounts(db, batch, by_category["accounts"], summary, accounts)
         if "claims" in by_category:
-            touched_claim_ids.update(_import_claims(db, batch, by_category["claims"], summary))
+            touched_claim_ids.update(
+                _import_claims(db, batch, by_category["claims"], summary, accounts)
+            )
         if "payments" in by_category:
-            touched_claim_ids.update(_import_payments(db, batch, by_category["payments"], summary))
+            touched_claim_ids.update(
+                _import_payments(db, batch, by_category["payments"], summary, accounts)
+            )
         if "activities" in by_category:
-            _import_activities(db, batch, by_category["activities"], summary)
+            _import_activities(db, batch, by_category["activities"], summary, accounts)
 
         touched_claim_ids.update(_reconcile_unmatched_payments(db, batch, summary))
 
@@ -972,9 +1251,12 @@ def import_directory(
     source: str = "cli",
     triggered_by_user_id: int | None = None,
 ) -> ImportBatch:
-    """Load CSV files from a directory and run the unified import pipeline."""
+    """Load CSV files from a directory and run the unified import pipeline.
+
+    Error messages never include the server-side path.
+    """
     if not directory.exists() or not directory.is_dir():
-        raise ImportValidationError(f"Directory does not exist: {directory}")
+        raise ImportValidationError("Import directory does not exist.")
 
     inputs: list[CsvInput] = []
     for path in sorted(directory.glob("*.csv")):
@@ -984,7 +1266,10 @@ def import_directory(
             inputs.append(CsvInput(category=category, filename=path.name, content=content))
 
     if not inputs:
-        raise ImportValidationError(f"No recognized CSV files found in {directory}")
+        raise ImportValidationError(
+            "No recognized CSV files (accounts, claims, payments, activities) found in the "
+            "import directory."
+        )
 
     return import_csv_inputs(
         db,
