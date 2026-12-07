@@ -203,7 +203,9 @@ def get_claim_detail(db: Session, claim_id: int, *, today: date) -> ClaimDetailO
     )
     paid_cents = sum(p.amount_cents for p in matched_payments)
     activities = sorted(claim.activities, key=lambda a: (a.activity_date, a.id))
-    status_history = sorted(claim.status_history, key=lambda h: (h.changed_at, h.id))
+    status_history = sorted(
+        claim.status_history, key=lambda h: (h.changed_at, h.id), reverse=True
+    )
     remaining_cents = max(0, claim.expected_amount_cents - paid_cents)
     days_until = (
         (claim.appeal_deadline - today).days if claim.appeal_deadline is not None else None
