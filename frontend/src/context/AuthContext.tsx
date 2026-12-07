@@ -10,6 +10,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { AutoPrimeSession } from "../components/AutoPrimeSession";
 import { api, ApiError } from "../lib/api";
+import { clearTourOffer } from "../lib/guide";
 import { clearLastActivity, writeLastActivity } from "../lib/idleSession";
 import type { User } from "../types/api";
 
@@ -68,6 +69,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await api.logout();
     } finally {
       clearLastActivity();
+      clearTourOffer();
       setUser(null);
       queryClient.clear();
     }

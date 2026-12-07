@@ -2,11 +2,13 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "../lib/api";
 import { DEMO_PAYER_E164 } from "../lib/demoPayerE164";
+import { HelpTip } from "./HelpTip";
 
 interface ReachPayerProps {
   claimId: string;
   claimNumber: string;
   payerName: string | null;
+  "data-tour"?: string;
 }
 
 const fieldClass =
@@ -14,7 +16,12 @@ const fieldClass =
 const actionClass =
   "border border-line bg-surface px-4 py-2 text-sm font-semibold text-ink hover:border-accent disabled:opacity-50";
 
-export function ReachPayer({ claimId, claimNumber, payerName }: ReachPayerProps) {
+export function ReachPayer({
+  claimId,
+  claimNumber,
+  payerName,
+  "data-tour": tourId,
+}: ReachPayerProps) {
   const queryClient = useQueryClient();
   const payer = payerName ?? "Unknown Payer";
   const [number, setNumber] = useState(() =>
@@ -68,10 +75,17 @@ export function ReachPayer({ claimId, claimNumber, payerName }: ReachPayerProps)
   const historyError = commsQuery.error;
 
   return (
-    <section aria-labelledby="reach-payer-heading" className="border border-line bg-surface p-5">
-      <h2 id="reach-payer-heading" className="text-base font-semibold text-ink">
-        Reach payer
-      </h2>
+    <section
+      aria-labelledby="reach-payer-heading"
+      data-tour={tourId}
+      className="border border-line bg-surface p-5"
+    >
+      <div className="flex items-center gap-1.5">
+        <h2 id="reach-payer-heading" className="text-base font-semibold text-ink">
+          Reach payer
+        </h2>
+        <HelpTip topic="claim.reach" />
+      </div>
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
         <label className="text-sm font-medium text-ink">
           Payer phone number

@@ -54,6 +54,7 @@ import {
 } from "../components/FieldStamp";
 import { ReopenReasonModal } from "../components/ReopenReasonModal";
 import { ReachPayer } from "../components/ReachPayer";
+import { HelpTip } from "../components/HelpTip";
 import { forgetSessionPlaceIfPath } from "../lib/sessionPlace";
 
 const ACTIVITY_TYPE_META: Record<
@@ -364,13 +365,16 @@ export function ClaimDetailPage() {
         </div>
 
         {/* Status Control */}
-        <div className=" border border-line bg-surface p-3.5 ">
-          <label
-            htmlFor="claim-status-select"
-            className="block text-xs font-semibold uppercase tracking-wide text-dim"
-          >
-            Claim Status
-          </label>
+        <div className=" border border-line bg-surface p-3.5 " data-tour="claim-status">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="claim-status-select"
+              className="block text-xs font-semibold uppercase tracking-wide text-dim"
+            >
+              Claim Status
+            </label>
+            <HelpTip topic="claim.status" className="-my-1" />
+          </div>
           <div className="mt-1.5 flex items-center gap-2">
             <select
               id="claim-status-select"
@@ -411,8 +415,12 @@ export function ClaimDetailPage() {
       {/* Financial Truth Bar */}
       <section
         aria-label="Claim financial summary"
-        className="overflow-hidden border border-line bg-surface "
+        data-tour="claim-money"
+        className="relative overflow-hidden border border-line bg-surface "
       >
+        <div className="absolute top-1.5 right-1.5 z-[1]">
+          <HelpTip topic="claim.money" />
+        </div>
         <div className="grid divide-y divide-line sm:grid-cols-2 sm:divide-y-0 sm:divide-x lg:grid-cols-5">
           <div className="p-4">
             <div className="text-xs font-semibold uppercase tracking-wide text-dim">
@@ -522,6 +530,7 @@ export function ClaimDetailPage() {
           </div>
 
           <ReachPayer
+            data-tour="claim-reach"
             key={claimId}
             claimId={claimId}
             claimNumber={claim.claim_number}
@@ -530,7 +539,10 @@ export function ClaimDetailPage() {
 
           {/* Activity Composer */}
           <section className=" border border-line bg-surface p-5 ">
-            <h2 className="text-base font-semibold text-ink">Log Activity</h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-base font-semibold text-ink">Log Activity</h2>
+              <HelpTip topic="claim.activity" />
+            </div>
             <p className="mt-0.5 text-xs text-dim">
               Record payer calls, hospital emails, chats, or internal notes.
               Your name is recorded automatically.
@@ -741,8 +753,10 @@ export function ClaimDetailPage() {
           </section>
 
           {/* AI Claim Summary Card */}
+          <div data-tour="claim-ai">
           <CollapseSection
             id="claim-ai-summary"
+            action={<HelpTip topic="claim.ai" />}
             defaultOpen
             title={
               <>
@@ -843,6 +857,7 @@ export function ClaimDetailPage() {
               </div>
             )}
           </CollapseSection>
+          </div>
         </aside>
       </div>
 

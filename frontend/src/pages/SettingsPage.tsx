@@ -1,7 +1,9 @@
 import { useId, useRef, useState } from "react";
 import { Cloud, Cpu, Gpu } from "lucide-react";
 import { LocalRuntimeChip } from "../components/LocalRuntimeChip";
+import { HelpTip } from "../components/HelpTip";
 import { useAuth } from "../context/AuthContext";
+import { useGuide } from "../context/GuideContext";
 import { useLocalNotify } from "../context/LocalNotifyContext";
 import { useTheme, type Theme } from "../context/ThemeContext";
 import {
@@ -442,6 +444,49 @@ function PlanSection() {
   );
 }
 
+function GuideSection() {
+  const guide = useGuide();
+  const [note, setNote] = useState<string | null>(null);
+  if (!guide) return null;
+
+  return (
+    <section aria-labelledby="settings-guide" className="border-t border-line pt-4">
+      <h2 id="settings-guide" className="stamp mark-hairline tone-muted">
+        Tour &amp; tips
+      </h2>
+      <p className="mt-2 max-w-prose text-[13px] leading-snug text-muted">
+        Replay the walkthrough, or bring back the tip that opens the first time
+        you visit each page.
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="border border-line-strong bg-canvas px-2.5 py-1 text-[12px] font-medium text-ink hover:bg-lift"
+          onClick={guide.startTour}
+        >
+          {guide.guide?.tour === "done" ? "Replay the tour" : "Take the tour"}
+        </button>
+        <button
+          type="button"
+          className="border border-line-strong bg-canvas px-2.5 py-1 text-[12px] font-medium text-ink hover:bg-lift disabled:opacity-60"
+          disabled={!guide.guide?.seen.length}
+          onClick={() => {
+            guide.resetTips();
+            setNote("First-visit tips are back on.");
+          }}
+        >
+          Show first-visit tips again
+        </button>
+        {note ? (
+          <span role="status" className="stamp tone-ok">
+            {note}
+          </span>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
 export function SettingsPage() {
   const { user } = useAuth();
   const operations = isAdmin(user);
@@ -450,12 +495,16 @@ export function SettingsPage() {
     <div className="mx-auto max-w-xl space-y-4">
       <header>
         <p className="kicker">Account</p>
-        <h1 className="mt-1 text-lg font-semibold tracking-tight text-ink">Settings</h1>
+        <div className="mt-1 flex items-center gap-1.5">
+          <h1 className="text-lg font-semibold tracking-tight text-ink">Settings</h1>
+          <HelpTip topic="settings.desk" />
+        </div>
       </header>
       <AppearanceSection />
       <DeskLayoutSection />
       <NotificationsSection />
       <SessionSection />
+      <GuideSection />
       <PlanSection />
       <section aria-labelledby="settings-local-ai" className="border-t border-line pt-4">
         <h2 id="settings-local-ai" className="stamp mark-hairline tone-muted">

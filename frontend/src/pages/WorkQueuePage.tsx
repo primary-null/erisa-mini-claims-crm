@@ -34,6 +34,7 @@ import {
 import { MetricRail } from "../components/MetricRail";
 import { CollapseSection } from "../components/CollapseSection";
 import { mergeHoverTrigger, useHoverMetric } from "../components/HoverMetric";
+import { HelpTip } from "../components/HelpTip";
 
 const TABS: { id: ClaimView; label: string; description: string }[] = [
   {
@@ -185,9 +186,12 @@ export function WorkQueuePage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="kicker">Live queue</p>
-          <h1 className="text-xl font-semibold tracking-tight text-ink">
-            Work Queue
-          </h1>
+          <div className="flex items-center gap-1.5">
+            <h1 className="text-xl font-semibold tracking-tight text-ink">
+              Work Queue
+            </h1>
+            <HelpTip topic="queue.views" vars={{ today: todayCount }} />
+          </div>
         </div>
         <button
           type="button"
@@ -207,6 +211,8 @@ export function WorkQueuePage() {
 
       <MetricRail
         label="Queue summary"
+        tourId="queue-summary"
+        help={<HelpTip topic="queue.summary" />}
         pairs={[
           {
             label: "Time",
@@ -280,6 +286,7 @@ export function WorkQueuePage() {
           <div
             role="tablist"
             aria-label="Work queue views"
+            data-tour="queue-views"
             className="-mb-px flex flex-wrap gap-1 sm:gap-2"
           >
             {TABS.map((tab) => {
@@ -325,10 +332,13 @@ export function WorkQueuePage() {
           defaultOpen
           className="border-b border-line px-4 py-3 sm:px-6"
         >
-          <p className="mb-3 text-xs text-dim">{activeTabMeta.description}</p>
+          <div className="mb-3 flex items-center gap-1">
+            <p className="text-xs text-dim">{activeTabMeta.description}</p>
+            <HelpTip topic="queue.search" />
+          </div>
 
           <div className="grid gap-3 md:grid-cols-12">
-            <div className="relative md:col-span-3">
+            <div className="relative md:col-span-3" data-tour="queue-search">
               <Search
                 aria-hidden="true"
                 className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-dim"
@@ -584,7 +594,7 @@ export function WorkQueuePage() {
 
         {/* Claims Table */}
         {!claimsQuery.isLoading && !claimsQuery.isError && items.length > 0 && (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto" data-tour="queue-table">
             <table className="min-w-full divide-y divide-line text-left">
               <thead className="bg-canvas text-xs font-semibold uppercase tracking-wide text-dim">
                 <tr>
@@ -592,7 +602,10 @@ export function WorkQueuePage() {
                     Claim
                   </th>
                   <th scope="col" className="px-3 py-3">
-                    Appeal Deadline
+                    <span className="inline-flex items-center gap-1">
+                      Appeal Deadline
+                      <HelpTip topic="queue.table" className="normal-case" />
+                    </span>
                   </th>
                   <th scope="col" className="px-3 py-3">
                     Hospital
@@ -711,6 +724,7 @@ function ClaimRow({
   return (
     <tr
       {...mergeHoverTrigger(hover.trigger, { onClick: () => onOpen() })}
+      data-claim-id={claim.id}
       data-pinned={pinned || undefined}
       className={`group cursor-pointer transition-colors hover:bg-accent-soft/50 ${pinned ? "desk-pinned" : ""}`}
     >

@@ -37,6 +37,7 @@ import {
   quarantineHint,
 } from "../lib/format";
 import type { AiNarrativeResponse } from "../types/api";
+import { HelpTip } from "../components/HelpTip";
 
 function formatTooltipUsd(
   value: number | string | ReadonlyArray<number | string> | undefined,
@@ -186,6 +187,7 @@ export function DashboardPage() {
               ))}
             </select>
           </div>
+          <HelpTip topic="dashboard.month" />
 
           <button
             type="button"
@@ -230,6 +232,13 @@ export function DashboardPage() {
 
       <MetricRail
         label="Key recovery metrics"
+        tourId="dashboard-kpis"
+        help={
+          <HelpTip
+            topic="dashboard.kpis"
+            vars={{ quarantined: kpis?.unmatched_payments_count }}
+          />
+        }
         pairs={[
           {
             label: "Posted cash",

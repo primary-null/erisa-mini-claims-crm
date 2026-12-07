@@ -22,6 +22,10 @@ import {
   type DeskSurface,
 } from "../lib/deskPrefs";
 import { CommandPalette } from "./CommandPalette";
+import { GuideProvider } from "../context/GuideContext";
+import { GuideTour } from "./GuideTour";
+import { GuideWelcome } from "./GuideWelcome";
+import { HelpMenu } from "./HelpMenu";
 import { IdleSessionHost } from "./IdleSessionHost";
 import { LocalNotifyHost } from "./LocalNotifyHost";
 import { SessionPlaceTracker } from "./SessionPlaceTracker";
@@ -228,6 +232,7 @@ export function AppLayout() {
 
   return (
     <LocalNotifyProvider enabled={Boolean(user)}>
+      <GuideProvider>
       <div className="min-h-screen bg-canvas text-ink">
         <header className="sticky top-0 z-30 border-b border-line bg-canvas/95 backdrop-blur">
           <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-3 px-4 py-1 sm:px-6">
@@ -282,6 +287,7 @@ export function AppLayout() {
             <div className="relative z-20 ml-auto flex shrink-0 items-center gap-1">
               <button
                 type="button"
+                data-tour="nav-split"
                 aria-pressed={splitOn}
                 aria-label="Split view"
                 title="Show two pages side by side (Work Queue, Dashboard, or Import)"
@@ -294,6 +300,7 @@ export function AppLayout() {
                 <Columns2 aria-hidden="true" strokeWidth={1.75} className="h-4 w-4" />
                 <span className="split-label text-[12px] font-medium">Split</span>
               </button>
+              <HelpMenu />
               <NavLink
                 to="/settings"
                 title="Settings (g s)"
@@ -315,6 +322,8 @@ export function AppLayout() {
         </header>
 
         <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+        <GuideWelcome />
+        <GuideTour />
         <LocalNotifyHost />
         <IdleSessionHost />
         <SessionPlaceTracker />
@@ -328,6 +337,7 @@ export function AppLayout() {
           {showSplit ? <SplitDesk layout={layout} /> : <Outlet />}
         </main>
       </div>
+      </GuideProvider>
     </LocalNotifyProvider>
   );
 }

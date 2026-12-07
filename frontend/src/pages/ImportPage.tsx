@@ -2,6 +2,7 @@ import { useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import { AttachPaymentModal } from "../components/AttachPaymentModal";
 import { DismissPaymentModal } from "../components/DismissPaymentModal";
 import { CollapseSection } from "../components/CollapseSection";
+import { HelpTip } from "../components/HelpTip";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -221,9 +222,12 @@ export function ImportPage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="kicker">Intake</p>
-          <h1 className="text-xl font-semibold tracking-tight text-ink">
-            Import Data
-          </h1>
+          <div className="flex items-center gap-1.5">
+            <h1 className="text-xl font-semibold tracking-tight text-ink">
+              Import Data
+            </h1>
+            <HelpTip topic="import.drop" />
+          </div>
         </div>
 
         {user?.role === "admin" && (
@@ -245,7 +249,7 @@ export function ImportPage() {
 
       {/* Upload Workspace */}
       <div className="grid gap-6 lg:grid-cols-12">
-        <section className=" border border-line bg-surface p-6 lg:col-span-7">
+        <section className=" border border-line bg-surface p-6 lg:col-span-7" data-tour="import-drop">
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -567,9 +571,12 @@ export function ImportPage() {
           <div className="flex items-center gap-2">
             <ShieldAlert aria-hidden="true" className="h-5 w-5 text-warn" />
             <div>
-              <h2 className="text-base font-semibold text-ink">
-                Quarantined Unmatched Payments
-              </h2>
+              <div className="flex items-center gap-1.5">
+                <h2 className="text-base font-semibold text-ink">
+                  Quarantined Unmatched Payments
+                </h2>
+                <HelpTip topic="import.quarantine" />
+              </div>
               <p className="text-xs text-dim">
                 Held outside verified recovery totals until they are linked to
                 a claim.

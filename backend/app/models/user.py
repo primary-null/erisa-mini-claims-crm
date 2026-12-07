@@ -23,3 +23,5 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)
     # Default split-desk pairing {"left": surface, "right": surface} or NULL.
     desk_layout: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=None)
+    # In-app guide progress {"tour": ..., "seen": [area, ...]} or NULL (never started).
+    guide: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=None)

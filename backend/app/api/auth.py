@@ -153,7 +153,7 @@ def patch_me(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuthResponse:
-    """Save the signed-in user's default split-desk pairing and/or own primary model.
+    """Save the signed-in user's split-desk pairing, own primary model and/or guide progress.
 
     Horsepower is admin-only: an ``llm_alloc.horsepower`` that differs from the
     current grant is 403.
@@ -190,6 +190,10 @@ def patch_me(
             entity_id=current_user.id,
             details=layout or {"left": None, "right": None},
         )
+
+    if "guide" in payload.model_fields_set:
+        # UI progress only (which tips were shown), so it is not audited.
+        current_user.guide = payload.guide.model_dump() if payload.guide is not None else None
     db.commit()
     db.refresh(current_user)
     return auth_envelope(current_user, db)

@@ -1,3 +1,4 @@
+import type { GuideState } from "../lib/guide";
 export type UserRole = "analyst" | "lead" | "admin" | string;
 
 export interface DeskPlan {
@@ -31,6 +32,8 @@ export interface User {
   role: UserRole;
   desk_layout?: DeskLayoutPayload | null;
   llm_alloc?: LlmAlloc | null;
+  /** Tour and tip progress; absent when the API predates the in-app guide. */
+  guide?: GuideState;
 }
 
 export function isAdmin(user: { role?: string } | null | undefined): boolean {

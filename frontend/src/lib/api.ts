@@ -5,6 +5,7 @@ import {
   heldPaymentReason,
   humanizeFlagCode,
 } from "./format";
+import { parseGuide, type GuideState } from "./guide";
 import type {
   AccountOption,
   ActivityItem,
@@ -247,6 +248,7 @@ function normalizeUser(raw: unknown): User {
     role: asString(rec.role, "analyst"),
     desk_layout: normalizeDeskLayout(rec.desk_layout),
     llm_alloc: normalizeLlmAlloc(rec.llm_alloc),
+    guide: parseGuide(rec.guide),
   };
 }
 
@@ -527,7 +529,10 @@ export const api = {
     return normalizeUser(raw);
   },
 
-  async patchMe(payload: { desk_layout: DeskLayoutPayload }): Promise<User> {
+  async patchMe(payload: {
+    desk_layout?: DeskLayoutPayload;
+    guide?: GuideState | null;
+  }): Promise<User> {
     const raw = await request<unknown>("/api/auth/me", {
       method: "PATCH",
       body: JSON.stringify(payload),

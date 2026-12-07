@@ -42,12 +42,18 @@ function MetricCell({ item }: { item: MetricRailItem }) {
 export function MetricRail({
   pairs,
   label,
+  help,
+  tourId,
 }: {
   pairs: { label: string; items: [MetricRailItem, MetricRailItem] }[];
   label: string;
+  /** A "?" HelpTip shown in the rail's top-right corner. */
+  help?: ReactNode;
+  tourId?: string;
 }) {
   return (
-    <section aria-label={label} className="metric-rail">
+    <section aria-label={label} className="metric-rail" data-tour={tourId}>
+      {help ? <div className="metric-rail-help">{help}</div> : null}
       {pairs.map((pair) => (
         <div key={pair.label} role="group" aria-label={pair.label} className="metric-pair">
           <div className="metric-pair-label kicker" aria-hidden="true">{pair.label}</div>
