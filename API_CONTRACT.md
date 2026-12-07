@@ -77,7 +77,7 @@ Phone numbers are E.164. Inputs are normalized: `(214) 555-0123` and `2145550123
 Authenticated (cookie):
 
 - `POST /api/claims/{id}/comms/call` `{to_e164, from_e164?}` → 201 `{ok, provider, provider_sid, status, activity_id, comms_event_id}`. This is classic click-to-call: the provider rings `from_e164` (the analyst's desk) first, then dials `to_e164` (the payer). `from_e164` is required for live providers (422 if missing). The stub falls back to `TWILIO_FROM_E164` or a fictional `+15555550100`. It creates an Activity with `type=Call`, `source=comms`, and the note `Outbound call initiated (<provider>) to <to_e164>`.
-- `POST /api/claims/{id}/comms/sms` `{to_e164, body, from_e164?}` → 201 (same shape). `body` is trimmed and must be non-empty, up to 1600 characters (422 otherwise). `from_e164` defaults to `TWILIO_FROM_E164`. It creates an Activity with `type=Chat` (not a new activity type) and `source=comms`. The note holds the body.
+- `POST /api/claims/{id}/comms/sms` `{to_e164, body}` → 201 (same shape). `body` is trimmed and must be non-empty, up to 1600 characters (422 otherwise). The sender is always `TWILIO_FROM_E164` from configuration; a client-supplied sender is ignored. It creates an Activity with `type=Chat` (not a new activity type) and `source=comms`. The note holds the body.
 - `GET /api/claims/{id}/comms` returns the claim's `CommsEvent` rows, newest first: `{id, claim_id, user_id, activity_id, channel: voice|sms, direction: out|in, e164_from, e164_to, provider, provider_sid, status, created_at}`.
 - If the provider rejects a request, the endpoint returns 502 `{detail: {ok: false, provider, status: "failed", error, comms_event_id}}`. A failed `CommsEvent` row is recorded, and no Activity is created.
 

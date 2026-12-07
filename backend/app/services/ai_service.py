@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from app.core.clock import utc_now
+from app.core.clock import business_today, utc_now
 from app.core.config import Settings
 from app.core.phi import scrub_phi
 from app.schemas.ai import ClaimAiSummaryOut, DashboardAiNarrativeOut
@@ -106,7 +106,7 @@ def _relative_days(value: date | datetime | None) -> int | None:
     if value is None:
         return None
     day = value.date() if isinstance(value, datetime) else value
-    return (utc_now().date() - day).days
+    return (business_today() - day).days
 
 
 def _allowlisted_claim_facts(detail: ClaimDetailOut) -> dict:
