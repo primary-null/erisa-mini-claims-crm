@@ -40,6 +40,7 @@ router = APIRouter(tags=["comms"])
 
 SMS_MAX_LENGTH = 1600
 INBOUND_SMS_LOOKBACK = timedelta(days=14)
+SMS_FAILED_STATUSES = ("failed", "undelivered", "canceled")
 XML_MEDIA_TYPE = "application/xml"
 
 
@@ -437,7 +438,9 @@ async def twilio_webhook(
             CommsEvent.direction == "out",
             CommsEvent.channel == "sms",
             CommsEvent.e164_to == from_e164,
-            CommsEvent.status.in_(("sent", "delivered")),
+            # Twilio records a new message as "queued" and only moves it on with delivery
+            # callbacks, so anything that did not fail counts as sent.
+            CommsEvent.status.not_in(SMS_FAILED_STATUSES),
             CommsEvent.created_at >= utc_now() - INBOUND_SMS_LOOKBACK,
         )
         .distinct()

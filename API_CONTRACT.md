@@ -97,7 +97,7 @@ Authenticated (cookie):
 
 Unauthenticated, verified with `X-Twilio-Signature` (403 if the signature is missing or invalid, or if no auth token is configured):
 
-- `POST /api/comms/webhooks/twilio` receives status callbacks and inbound SMS. A known `MessageSid` or `CallSid` only updates `status`. An inbound reply creates a `Chat` activity (`author_name: "Inbound SMS"`) only when outbound SMS events to the replying number in the past 14 days have status `sent` or `delivered` and identify exactly one distinct claim. The webhook discards replies with zero or multiple matching claims. It responds with empty TwiML (`application/xml`).
+- `POST /api/comms/webhooks/twilio` receives status callbacks and inbound SMS. A known `MessageSid` or `CallSid` only updates `status`. An inbound reply creates a `Chat` activity (`author_name: "Inbound SMS"`) only when outbound SMS events to the replying number in the past 14 days, excluding `failed`, `undelivered`, and `canceled` ones, identify exactly one distinct claim. The webhook discards replies with zero or multiple matching claims. It responds with empty TwiML (`application/xml`).
 - `GET|POST /api/comms/twilio/voice/twiml?to=+E164` returns `<Response><Dial>+E164</Dial></Response>`. A `to` that is not valid E.164 returns 422.
 
 Signature check: base64(HMAC-SHA1(auth token, `PUBLIC_BASE_URL` + path + raw query + POST params sorted by name and concatenated as name+value)). `PUBLIC_BASE_URL` must match the URL Twilio is configured to call.

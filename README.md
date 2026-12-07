@@ -255,7 +255,7 @@ If the base URL or model is unset and no admin selection supplies a model, the A
 
 Outbound Call/SMS from a claim is optional. Default `COMMS_PROVIDER=stub` records a Call or Chat activity and never calls a carrier. Live Twilio is configured only through `COMMS_PROVIDER`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_E164`, and `PUBLIC_BASE_URL` (see `.env.example`). After pulling this code, existing local SQLite databases need `alembic upgrade head` from `backend/` so the `comms_events` table exists. Sample CSVs have no phone numbers; the desk UI uses paste-in E.164 and fictional `+1555` demo numbers.
 
-An inbound Twilio SMS is saved to a claim only when outbound texts to the replying number reached `sent` or `delivered` in the past 14 days and all matching texts belong to one claim. With zero or multiple matching claims, the webhook acknowledges the reply and discards it.
+An inbound Twilio SMS is saved to a claim only when the texts sent to the replying number in the past 14 days (any that did not fail) all belong to one claim. With zero or multiple matching claims, the webhook acknowledges the reply and discards it.
 
 ### J. Run tests
 

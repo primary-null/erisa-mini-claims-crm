@@ -494,7 +494,9 @@ def test_webhook_status_and_inbound_sms_idempotent(auth_client, client, db, clai
         ("sms", "delivered", 0, False, True),
         ("voice", "completed", 0, True, True),
         ("sms", "failed", 0, True, True),
-        ("sms", "queued", 0, True, True),
+        # A queued message stays queued without delivery callbacks; it still counts.
+        ("sms", "queued", 0, True, False),
+        ("sms", "undelivered", 0, True, True),
         ("sms", "sent", 15, True, True),
     ],
 )
