@@ -1,13 +1,14 @@
 # Test evidence (counts only)
 
-Captured from a local clone-and-run. No host paths, cookies, or API keys.
+Captured in a local worktree. The health check used FastAPI's in-process test client and a migrated in-memory database.
 
 | Check | Result |
 |---|---|
 | `npm run typecheck` (frontend, `tsc -b --noEmit`) | exit 0 |
-| `npx vitest run` (frontend) | 24 files passed, 86 tests passed |
-| `pytest --collect-only -q` (backend) | 352 tests collected |
-| `pytest -q` (backend) | 352 passed |
-| `GET /health` | `{"status":"ok","db_ok":true,"llm_configured":true}` |
+| `npx vitest run` (frontend) | 25 files passed, 90 tests passed |
+| `python -m pytest --collect-only -q` (backend) | 366 tests collected |
+| `python -m pytest -q` (backend) | 366 passed |
+| `GET /health` | `{"status":"ok","db_ok":true,"llm_configured":false,"schema_current":true}` |
+| `GET /health/ready` | HTTP 200 |
 
-`llm_configured` is true when `LLM_BASE_URL` and `LLM_MODEL` are set. It does not mean a completion was generated for this capture.
+`llm_configured` reports whether `LLM_BASE_URL` and `LLM_MODEL` are set.

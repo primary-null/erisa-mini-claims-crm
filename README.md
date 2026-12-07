@@ -110,6 +110,7 @@ Sign-in is limited to 5 failed attempts per email and address per 15 minutes (th
 ### Environment Variables
 Copy `.env.example` (or `backend/.env.example`) to `.env` if customizing settings:
 - `DATABASE_URL` (default `sqlite:///./erisa_crm.db`)
+- `LOG_LEVEL` (default `INFO`, controls application logs including request IDs, access timing, and import and model call outcomes)
 - `JWT_SECRET_KEY` (leave blank for local demo: the API generates a random per-process key and logs a warning, so sessions reset on restart. Set your own with `python -c "import secrets; print(secrets.token_urlsafe(48))"` to keep sessions across restarts)
 - `BUSINESS_TZ` (default `America/Chicago`; the zone that decides "today" and whether an appeal deadline has passed)
 - `LLM_BASE_URL` (e.g. `http://localhost:11434/v1` for Ollama)
@@ -126,6 +127,8 @@ npm run dev
 ```
 
 Open http://localhost:5173 (Vite typically binds `localhost`, not `127.0.0.1`). Vite proxies `/api` and `/health` to the FastAPI process above. Sign-in uses an HttpOnly `SameSite=Lax` cookie (`credentials: 'include'`); the JWT is never stored in `localStorage`.
+
+`GET /health` returns HTTP 200 with database connectivity, migration status (`schema_current`), and whether a local model is configured. Use `GET /health/ready` to check whether the database is reachable and at the Alembic head. It returns HTTP 503 until both checks pass.
 
 ### Frontend / Vite Proxy Note
 If you change ports, edit the `/api` and `/health` proxy targets in `frontend/vite.config.ts` to the new FastAPI address and keep using the Vite URL in the browser. The proxy keeps the API on the same origin as the page, so the sign-in cookie flows without CORS. Leave `VITE_API_BASE_URL` unset for local runs.
@@ -180,7 +183,7 @@ Sample CSVs live in `data/` at the repo root and must not be edited. Load them u
   cd backend
   python -m app.cli import-dir ../data --with-demo-users
   ```
-- **UI (after sign-in)**: Open **Import** (`/import`; page heading **Import Data**) and either click **Import Sample Data** or upload `accounts.csv`, `claims.csv`, `payments.csv`, and `activities.csv` from `data/`. Files are classified by filename keywords (`accounts`, `claims`, `payments`, `activities`) or unique required CSV headers.
+- **UI (after sign-in)**. Open **Import** (`/import`) and upload `accounts.csv`, `claims.csv`, `payments.csv`, and `activities.csv` from `data/`. Admins can also click **Import Sample Data** to read the server's sample folder. Files are classified by filename keywords (`accounts`, `claims`, `payments`, `activities`) or unique required CSV headers.
 
 Re-imports are idempotent. They preserve manual analyst status changes, never reopen `Denied - Final` from CSV (`DENIED_FINAL_CSV_STATUS_PRESERVED`), never overwrite analyst notes, and bump a claim's `version` only when its data changes. Weekly files with dirty rows import row by row. Odd casing, en dashes, and new date or money formats are normalized. A bad non-key cell is stored blank and flagged instead of dropping the claim. Payments with a bad date, blank reference, negative or `$0` amount, or a conflicting reference are held in the unmatched list rather than dropped or counted as cash. A later re-send that fixes a bad date updates the held row in place; one that fills in a blank reference is held next to it for an analyst, because it could also be a separate payment. Either way the cash is never counted twice, and an analyst can dismiss a confirmed duplicate from **Import** with a written reason. Amounts like `12,34` (decimal comma) are rejected, not read as `$1,234.00`. `backend/tests/fixtures/unseen_week/` shows each case; rules are in [DECISIONS.md](DECISIONS.md) §1.12. Existing databases need `alembic upgrade head` from `backend/` for the payment hold columns.
 
@@ -251,6 +254,8 @@ If the base URL or model is unset and no admin selection supplies a model, the A
 ### Communications (optional)
 
 Outbound Call/SMS from a claim is optional. Default `COMMS_PROVIDER=stub` records a Call or Chat activity and never calls a carrier. Live Twilio is configured only through `COMMS_PROVIDER`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_E164`, and `PUBLIC_BASE_URL` (see `.env.example`). After pulling this code, existing local SQLite databases need `alembic upgrade head` from `backend/` so the `comms_events` table exists. Sample CSVs have no phone numbers; the desk UI uses paste-in E.164 and fictional `+1555` demo numbers.
+
+An inbound Twilio SMS is saved to a claim only when outbound texts to the replying number reached `sent` or `delivered` in the past 14 days and all matching texts belong to one claim. With zero or multiple matching claims, the webhook acknowledges the reply and discards it.
 
 ### J. Run tests
 

@@ -1,1 +1,1 @@
-352 passed, 2 warnings in 116.33s (0:01:56)
+366 passed, 2 warnings in 195.26s (0:03:15)
