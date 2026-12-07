@@ -39,7 +39,7 @@ Demo users (seeded; documented in [README.md](README.md)):
 - `GET /api/claims/{id}`
   - `status_history` includes `changed_by_name` (display), never a raw `"User #<id>"` string.
   - Claim detail and work-queue items include an integer `version`, which increases by 1 on each manual status change.
-- Claim list items and claim details include `pinned` for the signed-in user. The queue sorts pinned claims first, then uses the view's existing sort order. Use `pinned=true` to show only the user's pinned claims that match the selected view and filters. List responses also include `pinned_count`: the signed-in user's pins across every view (not just the current tab).
+- Claim list items and claim details include `pinned` for the signed-in user. Pinning is a marker and a filter; it never changes order, so every view keeps its deadline-then-balance (or view-specific) sort. Use `pinned=true` to show only the user's pinned claims that match the selected view and filters. List responses also include `pinned_count`: the signed-in user's pins across every view (not just the current tab).
 - `POST /api/claims/{id}/pin` accepts an empty JSON object or no body and returns 200 with `{"pinned": true, "claim_id": <int>}`. Repeating the request returns the same result. Each user can pin up to 50 claims. A new pin over the limit returns 422 with detail `Pin limit is 50 claims.`.
 - `DELETE /api/claims/{id}/pin` returns 200 with `{"pinned": false, "claim_id": <int>}` even if the claim was already unpinned. Both pin routes require authentication and return 404 if the claim is missing. Changes audit `claim.pin` or `claim.unpin` with only `claim_id` in details.
 - `POST /api/claims/{id}/activities` `{type: Call|Email|Chat|Note, note, activity_date?}`
@@ -73,6 +73,7 @@ Money is integer cents in JSON (`*_cents`). Frontend formats USD.
 - Paid money = matched payments only
 - Appeal deadline = `denial_received_date + 180 days`; sentinel dates `< 2000-01-01` or blank → NULL + flag
 - Work Today sort: urgent (0–30d) → missing deadline (by remaining owed) → standard (>30d). Work Today includes open claims and `Paid` claims with remaining owed (non-expired); Expired window is a separate view; Closed is `Paid` with matched cash and `$0` remaining, or `Denied - Final`.
+- AI requests are the minimal standard Chat Completions body (`model` and `messages` only, no sampling parameters). Hospital and payer names are replaced by request-local placeholders (`Hospital 1`, `Payer 1`, ...) before sending and restored in the returned text, so imported labels never reach the model. A reply that is not usable JSON is used as plain prose if it passes the same checks; a JSON reply with missing or wrong-typed fields, or any invented dollar amount, gets the deterministic ledger summary instead of an error.
 - AI is read-only. Claim prompts send allowlisted ledger facts plus relative `status_history` and `activity_timeline` types/relative ages (no claim numbers, exact dates, patient identifiers, or call-note text). Outputs are PHI-scrubbed and checked against ledger dollar amounts (both claim summaries and dashboard narratives); the UI renders status and cash strictly from the database.
 - CSV import never moves a claim off `Denied - Final` (`DENIED_FINAL_CSV_STATUS_PRESERVED`). An analyst must reopen with a written reason.
 

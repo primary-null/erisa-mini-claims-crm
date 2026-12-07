@@ -79,6 +79,7 @@ A full audit of the 4 sample CSVs (`accounts.csv`: 8 rows, `claims.csv`: 65 rows
   - Never rewrite `activities.type` to match the note text; a type/text mismatch is kept as sent and logged as informational `ACTIVITY_TYPE_NOTE_MISMATCH`. Only the spelling of the type is normalized (section 1.12).
   - AI endpoints scrub PHI (`patient_ref`, `DOB` + dates, `PT-*`, `MBR-*`, `SSN`, email, phone) from any model output.
   - Claim prompts send `<verified_claim_facts>` containing allowlisted ledger facts, relative `status_history` (`days_ago`), and `activity_timeline` (`type` and `days_ago`) only. Call-note text, `patient_ref`, claim numbers, and exact calendar dates stay local and are never sent to the model. Both AI claim summaries and AI dashboard narratives verify any dollar amounts in the output against ledger figures (falling back to a deterministic ledger brief if unsupported dollars or false `Paid` claims appear). The UI always renders status and cash from the database, not from model prose, and the LLM has zero tool/write access.
+  - Hospital and payer names come from CSV columns and could carry stray patient data in a dirty export, so prompts use per-request placeholders (`Hospital 1`, `Payer 1`) and the app swaps the real names back into the reply locally, after the dollar check and PHI scrub.
   - `audit_logs` stores zero PHI (no `patient_ref`, no activity note text, no member IDs/DOBs/emails).
 
 ### 1.12 Dirty Weekly Files (beyond the sample)

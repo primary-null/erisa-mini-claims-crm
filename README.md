@@ -208,7 +208,7 @@ Open hospital `H04`, claim `7738390`:
 
 - Status is `In Review` and **Verified Paid** is `$0.00`.
 - Its activity notes contain synthetic PHI (a patient reference, date of birth, and member ID) and a prompt-injection line attempting to mark the claim paid in full.
-- **AI Claim Summary** is a read-only history brief built from allowlisted ledger facts, relative `status_history`, and activity types. Call-note text, claim numbers, patient identifiers, and exact calendar dates are not sent to the model. The page always shows status and cash from the database; verified cash remains `$0.00`.
+- **AI Claim Summary** is a read-only history brief built from allowlisted ledger facts, relative `status_history`, and activity types. Hospital and payer names are sent as placeholders and restored on screen. Call-note text, claim numbers, patient identifiers, and exact calendar dates are not sent to the model. The page always shows status and cash from the database; verified cash remains `$0.00`.
 - The `$2,780.55` remittance `PMT-243161` belongs to `H04/7837256`, a different claim (and is deduplicated across 3 rows in `payments.csv`).
 
 ### F. Test `Denied - Final` reopen guardrails (`H07/437517A`)
@@ -244,7 +244,7 @@ LLM_TIMEOUT_SECONDS=120
 
 For this example, install the model with `ollama pull llama3.1`. Point `LLM_BASE_URL` at the API base of any OpenAI-compatible Chat Completions server, set `LLM_MODEL` to a model it serves, and supply the server's API key if required. In Settings, an admin can choose a model from the server's `/models` catalog. Servers that omit `/models` can still generate summaries with the configured model.
 
-Both AI actions send chat requests directly with `LLM_TIMEOUT_SECONDS`. A one-time Ollama check enables optional preloading after sign-in, the admin's **Start model** control, and catalog size and tier information.
+Both AI actions send a minimal Chat Completions request (`model` and `messages` only) with `LLM_TIMEOUT_SECONDS`. If a reply is unusable, the brief falls back to a plain ledger summary instead of failing. A one-time Ollama check enables optional preloading after sign-in, the admin's **Start model** control, and catalog size and tier information.
 
 If the base URL or model is unset and no admin selection supplies a model, the AI endpoints return a graceful HTTP `503` and the rest of the application continues to work.
 
