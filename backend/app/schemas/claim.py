@@ -56,6 +56,7 @@ class ClaimStatusHistoryOut(BaseModel):
 
     id: int
     changed_by_user_id: int | None
+    changed_by_name: str | None = None
     previous_status: str | None
     new_status: str
     reason: str | None

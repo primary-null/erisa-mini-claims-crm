@@ -19,6 +19,7 @@ Demo users (seed, document in README):
 - `POST /api/imports/dir` body `{path}` optional for CLI parity — prefer CLI `python -m app.cli import-dir data/`
 - `GET /api/claims` work queue. Query: `view=today|exceptions|expired|closed`, `account_id`, `payer_id`, `status`, `q`, `has_flags`, `page`, `page_size`. Response includes paginated `items` (no `patient_ref`), plus unfiltered `summary` KPIs/facets (`accounts`, `payers`). Open-balance KPI is remaining owed on Work Today claims.
 - `GET /api/claims/{id}`
+  - `status_history` includes `changed_by_name` (display), never a raw `"User #<id>"` string.
 - `POST /api/claims/{id}/activities` `{type: Call|Email|Chat|Note, note, activity_date?}`
 - `PATCH /api/activities/{id}` `{type?, note?, activity_date?, edit_reason?}` — writes `activity_revisions`
 - `POST /api/claims/{id}/status` `{status, reason?}`. Reopening `Denied - Final` requires non-empty `reason` → else 422

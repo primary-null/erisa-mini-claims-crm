@@ -135,6 +135,20 @@ def test_claim_detail_denied_final_reopen_and_activity_revisions(auth_client, db
     assert detail["status_history"][0]["previous_status"] == "Denied - Final"
     assert detail["status_history"][0]["new_status"] == "Appealed"
     assert detail["status_history"][0]["reason"] == "New ERISA plan SPD exception discovered"
+    assert detail["status_history"][0]["changed_by_name"] == "K. Nguyen"
+
+    # Fetch via GET /api/claims/{id} and verify status_history display names
+    r_get = auth_client.get(f"/api/claims/{final_claim.id}")
+    assert r_get.status_code == 200
+    fetched = r_get.json()
+    assert fetched["status_history"][0]["changed_by_name"] == "K. Nguyen"
+    import_rows = [row for row in fetched["status_history"] if row["source"] == "import"]
+    assert len(import_rows) >= 1
+    for row in import_rows:
+        assert row["changed_by_name"] == "CSV Import"
+        assert row["changed_by_user_id"] is None
+        assert "User #" not in (row["changed_by_name"] or "")
+    assert "User #" not in json.dumps(fetched)
 
     # Create activity: server stamps current_user even if extra author fields passed
     act_create = auth_client.post(

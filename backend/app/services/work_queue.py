@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.models.account import Account
 from app.models.activity import Activity
 from app.models.claim import Claim
+from app.models.history import ClaimStatusHistory
 from app.models.payer import Payer
 from app.models.payment import Payment
 from app.schemas.activity import ActivityOut, ActivityRevisionOut
@@ -237,7 +238,7 @@ def get_claim_detail(db: Session, claim_id: int, *, today: date) -> ClaimDetailO
             selectinload(Claim.payer),
             selectinload(Claim.payments),
             selectinload(Claim.activities).selectinload(Activity.revisions),
-            selectinload(Claim.status_history),
+            selectinload(Claim.status_history).selectinload(ClaimStatusHistory.changed_by_user),
         )
         .where(Claim.id == claim_id)
     )
@@ -303,5 +304,21 @@ def get_claim_detail(db: Session, claim_id: int, *, today: date) -> ClaimDetailO
             )
             for a in activities
         ],
-        status_history=[ClaimStatusHistoryOut.model_validate(h) for h in status_history],
+        status_history=[
+            ClaimStatusHistoryOut(
+                id=h.id,
+                changed_by_user_id=h.changed_by_user_id,
+                changed_by_name=(
+                    h.changed_by_user.full_name
+                    if h.changed_by_user is not None
+                    else ("CSV Import" if h.source == "import" else None)
+                ),
+                previous_status=h.previous_status,
+                new_status=h.new_status,
+                reason=h.reason,
+                source=h.source,
+                changed_at=h.changed_at,
+            )
+            for h in status_history
+        ],
     )

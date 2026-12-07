@@ -81,14 +81,24 @@ def import_from_directory(
     db: Session = Depends(get_db),
 ) -> ImportBatchOut:
     """Run the unified directory importer (CLI parity)."""
-    if payload and payload.path:
-        target_dir = Path(payload.path)
-        if not target_dir.is_dir():
-            fallback = resolve_repo_data_dir()
-            if fallback.is_dir():
-                target_dir = fallback
-    else:
-        target_dir = resolve_repo_data_dir()
+    data_dir = resolve_repo_data_dir().resolve()
+    target_dir = data_dir
+    if payload and payload.path and payload.path.strip():
+        try:
+            target_dir = Path(payload.path).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="Import directory path could not be resolved.") from exc
+
+        repo_root = Path(__file__).resolve().parents[3]
+        if target_dir != data_dir and repo_root not in target_dir.parents:
+            raise HTTPException(
+                status_code=422,
+                detail="Import path must be the default data directory or a subdirectory of the repository.",
+            )
+
+    if not target_dir.is_dir():
+        raise HTTPException(status_code=422, detail="Import path is not an existing directory.")
+
     try:
         batch = import_directory(
             db,

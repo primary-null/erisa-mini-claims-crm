@@ -28,3 +28,4 @@ class ClaimStatusHistory(Base):
     changed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)
 
     claim = relationship("Claim", back_populates="status_history")
+    changed_by_user = relationship("User", foreign_keys=[changed_by_user_id], viewonly=True)

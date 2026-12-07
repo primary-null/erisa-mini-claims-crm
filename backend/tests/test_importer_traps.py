@@ -12,7 +12,7 @@ from app.models.audit import AuditLog
 from app.models.claim import Claim
 from app.models.history import ClaimStatusHistory
 from app.models.payer import Payer
-from app.models.importing import ImportIssue
+from app.models.importing import ImportBatch, ImportIssue
 from app.models.payment import Payment
 from app.services.importer import CsvInput, import_csv_inputs, import_directory
 from app.services.normalization import parse_datetime_flexible
@@ -259,6 +259,31 @@ def test_api_imports_auth_validation_and_size_limit(client, auth_client, test_se
         files=[("files", ("accounts.csv", (DATA_DIR / "accounts.csv").read_bytes(), "text/csv"))],
     )
     assert big_resp.status_code == 413
+
+
+def test_api_directory_import_path_validation(auth_client, db, tmp_path, monkeypatch):
+    monkeypatch.chdir(DATA_DIR.parent)
+    outside_csv = tmp_path / "accounts.csv"
+    outside_csv.write_bytes((DATA_DIR / "accounts.csv").read_bytes())
+
+    invalid_paths = [
+        (tmp_path, "Import path must be the default data directory or a subdirectory of the repository."),
+        (DATA_DIR / ".." / "..", "Import path must be the default data directory or a subdirectory of the repository."),
+        (DATA_DIR / "missing", "Import path is not an existing directory."),
+        (DATA_DIR / "accounts.csv", "Import path is not an existing directory."),
+    ]
+    for path, detail in invalid_paths:
+        response = auth_client.post("/api/imports/dir", json={"path": str(path)})
+        assert response.status_code == 422
+        assert response.json() == {"detail": detail}
+    assert db.scalar(select(func.count(ImportBatch.id))) == 0
+
+    for payload in (None, {}, {"path": None}, {"path": "  "}, {"path": str(DATA_DIR)}):
+        response = auth_client.post("/api/imports/dir", json=payload)
+        assert response.status_code == 200
+        assert response.json()["files_processed"] == [
+            "accounts.csv", "claims.csv", "payments.csv", "activities.csv"
+        ]
 
 
 CLAIMS_HEADER = (
