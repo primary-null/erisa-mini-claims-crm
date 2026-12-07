@@ -448,7 +448,7 @@ export function SettingsPage() {
 
   return (
     <div className="mx-auto max-w-xl space-y-4">
-      <header>
+      <header className="page-head tone-muted">
         <p className="kicker">Account</p>
         <h1 className="mt-1 text-lg font-semibold tracking-tight text-ink">Settings</h1>
       </header>

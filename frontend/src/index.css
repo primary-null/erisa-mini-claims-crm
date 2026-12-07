@@ -389,6 +389,64 @@ button[aria-expanded] svg {
   color: var(--hold);
 }
 
+.metric-hero {
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.metric-hero .metric-value {
+  font-size: 2rem;
+  letter-spacing: -0.03em;
+}
+
+.desk-pane .metric-hero .metric-value {
+  font-size: 1.2rem;
+}
+
+/* Open rail: no box, an ink rule across the top, value read before label.
+   Visual reordering only; DOM order (and so tab order) is unchanged. */
+.metric-rail--open {
+  border: 0;
+  background: transparent;
+  box-shadow: inset 0 2px 0 var(--ink);
+}
+
+.metric-rail--open .metric-cell {
+  display: flex;
+  flex-direction: column;
+}
+
+.metric-rail--open .metric-value {
+  order: -1;
+  margin-top: 0.35rem;
+  font-size: 1.6rem;
+}
+
+.desk-pane .metric-rail--open .metric-value {
+  font-size: 1.2rem;
+}
+
+/* Ledger operators on the claim-detail money strip (wide screens only). */
+@media (min-width: 1024px) {
+  .ledger-op {
+    position: relative;
+  }
+
+  .ledger-op[data-op]::before {
+    content: attr(data-op);
+    position: absolute;
+    top: 0.55rem;
+    left: -0.4rem;
+    z-index: 1;
+    padding: 0 0.1rem;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    line-height: 1;
+    color: var(--muted);
+    background: var(--surface);
+  }
+}
+
 .panel {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -477,6 +535,16 @@ button[aria-expanded] svg {
   .tone-warn { --mark: var(--warn); }
   .tone-critical { --mark: var(--critical); }
   .tone-hold { --mark: var(--hold); }
+
+  /* Per-page header accent: a 2px rule across the top in the page's tone. */
+  .page-head {
+    padding-top: 0.55rem;
+    box-shadow: inset 0 2px 0 var(--mark, var(--ink));
+  }
+
+  .page-head .kicker {
+    color: var(--mark, var(--dim));
+  }
 
   /* Typographic stamp: mono caps in the tone colour, no fill. */
   .stamp {

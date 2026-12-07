@@ -6,7 +6,6 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
-  Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -413,12 +412,12 @@ export function ClaimDetailPage() {
         aria-label="Claim financial summary"
         className="overflow-hidden border border-line bg-surface "
       >
-        <div className="grid divide-y divide-line sm:grid-cols-2 sm:divide-y-0 sm:divide-x lg:grid-cols-5">
+        <div className="grid divide-y divide-line sm:grid-cols-2 sm:divide-y-0 sm:divide-x lg:grid-cols-[1fr_1fr_1fr_1.5fr_1.1fr]">
           <div className="p-4">
             <div className="text-xs font-semibold uppercase tracking-wide text-dim">
               Billed
             </div>
-            <div className="mt-1.5 text-xl font-bold tabular-nums text-ink">
+            <div className="mt-1.5 text-base font-semibold tabular-nums text-ink-soft">
               {formatUsd(claim.billed_amount_cents)}
             </div>
             <div className="mt-0.5 text-xs text-dim">
@@ -430,7 +429,7 @@ export function ClaimDetailPage() {
             <div className="text-xs font-semibold uppercase tracking-wide text-dim">
               Expected
             </div>
-            <div className="mt-1.5 text-xl font-bold tabular-nums text-ink">
+            <div className="mt-1.5 text-lg font-semibold tabular-nums text-ink">
               <FieldStamp flags={marks.expected} className="-ml-2">
                 {formatUsd(claim.expected_amount_cents)}
               </FieldStamp>
@@ -440,12 +439,12 @@ export function ClaimDetailPage() {
             </div>
           </div>
 
-          <div className="p-4" tabIndex={0} {...paidHover.trigger} {...paidHover.description}>
+          <div className="ledger-op p-4" data-op="−" tabIndex={0} {...paidHover.trigger} {...paidHover.description}>
             {paidHover.popover}
             <div className="text-xs font-semibold uppercase tracking-wide text-ok">
               Verified Paid
             </div>
-            <div className="mt-1.5 text-xl font-bold tabular-nums text-ok">
+            <div className="mt-1.5 text-lg font-semibold tabular-nums text-ok">
               <FieldStamp flags={marks.paid} describe={false} className="-ml-2">
                 {formatUsd(claim.paid_amount_cents)}
               </FieldStamp>
@@ -455,12 +454,12 @@ export function ClaimDetailPage() {
             </div>
           </div>
 
-          <div className="p-4" tabIndex={0} {...remainingHover.trigger} {...remainingHover.description}>
+          <div className="ledger-op bg-accent-soft/60 p-4" data-op="=" tabIndex={0} {...remainingHover.trigger} {...remainingHover.description}>
             {remainingHover.popover}
             <div className="text-xs font-semibold uppercase tracking-wide text-accent-fg">
               Remaining Owed
             </div>
-            <div className="mt-1.5 text-xl font-bold tabular-nums text-ink">
+            <div className="mt-1.5 w-fit border-t-[3px] border-double border-line-strong pt-1 text-3xl font-semibold tracking-tight tabular-nums text-ink">
               {formatUsd(claim.remaining_owed_cents)}
             </div>
             <div className="mt-0.5 text-xs text-dim">
@@ -468,7 +467,7 @@ export function ClaimDetailPage() {
             </div>
           </div>
 
-          <div className="p-4">
+          <div className="bg-canvas p-4">
             <div className="text-xs font-semibold uppercase tracking-wide text-dim">
               Appeal Deadline
             </div>
@@ -639,7 +638,7 @@ export function ClaimDetailPage() {
                 above to log your first touchpoint.
               </div>
             ) : (
-              <ol className="mt-4 space-y-3">
+              <ol className="mt-4 ml-1 border-l-2 border-line">
                 {claim.activities.map((activity) => (
                   <ActivityTimelineItem
                     key={activity.id}
@@ -698,7 +697,7 @@ export function ClaimDetailPage() {
                   Verified Payments
                 </h2>
               </div>
-              <span className="rounded-full bg-ok-soft px-2 py-0.5 text-xs font-semibold text-ok">
+              <span className="stamp stamp-frame tone-ok">
                 Matched Only
               </span>
             </div>
@@ -708,27 +707,26 @@ export function ClaimDetailPage() {
                 No verified payments matched to this claim yet.
               </div>
             ) : (
-              <div className="mt-4 space-y-2.5">
+              <div className="mt-4 space-y-2">
                 {claim.payments.map((pmt) => (
                   <div
                     key={pmt.id}
-                    className="flex items-center justify-between gap-3 border border-line bg-canvas/80 px-3.5 py-2.5"
+                    className="flex items-baseline gap-2 font-mono text-xs"
                   >
-                    <div>
-                      <div className="font-mono text-xs font-semibold text-ink-soft">
-                        {pmt.reference}
-                      </div>
-                      <div className="mt-0.5 flex items-center gap-1 text-[11px] text-dim">
-                        <Calendar aria-hidden="true" className="h-3.5 w-3.5" />
-                        <span>{formatDate(pmt.payment_date)}</span>
-                      </div>
-                    </div>
-                    <div className="text-sm font-bold tabular-nums text-ok">
+                    <span className="font-semibold text-ink-soft">
+                      {pmt.reference}
+                    </span>
+                    <span className="text-muted">{formatDate(pmt.payment_date)}</span>
+                    <span
+                      aria-hidden="true"
+                      className="min-w-3 flex-1 border-b border-dotted border-line-strong"
+                    />
+                    <span className="text-sm font-bold tabular-nums text-ok">
                       {formatUsd(pmt.amount_cents)}
-                    </div>
+                    </span>
                   </div>
                 ))}
-                <div className="flex items-center justify-between border-t border-line pt-3 text-sm">
+                <div className="flex items-center justify-between border-t-2 border-ink pt-2 text-sm">
                   <span className="font-semibold text-ink-soft">
                     Total Verified Paid
                   </span>
@@ -971,7 +969,7 @@ function ActivityTimelineItem({
   const Icon = meta.icon;
 
   return (
-    <li className=" border border-line bg-canvas/50 p-4">
+    <li className="relative py-3 pl-5 before:absolute before:top-[1.15rem] before:-left-[5px] before:h-2 before:w-2 before:bg-line-strong">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <span

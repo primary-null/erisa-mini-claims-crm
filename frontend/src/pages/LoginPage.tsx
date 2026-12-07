@@ -96,8 +96,9 @@ export function LoginPage() {
         <div className="flex h-9 w-9 items-center justify-center border border-line text-accent">
           <Stamp aria-hidden="true" strokeWidth={1.75} className="h-4 w-4" />
         </div>
-        <p className="kicker mt-8">ERISA Recovery</p>
-        <h1 className="mt-2 max-w-sm text-[2rem] leading-tight font-semibold tracking-tight text-ink">
+        <span aria-hidden="true" className="mt-8 block h-0.5 w-10 bg-accent" />
+        <p className="kicker mt-4">ERISA Recovery</p>
+        <h1 className="mt-2 max-w-sm text-[2.75rem] leading-tight font-semibold tracking-tight text-ink">
           Hospital claims recovery
         </h1>
         <p className="mt-4 max-w-sm text-sm leading-relaxed text-muted">
