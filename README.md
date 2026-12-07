@@ -155,7 +155,7 @@ Sample CSVs live in `data/` at the repo root and must not be edited. Load them u
   ```
 - **UI (after sign-in)**: Open **Import** (`/import`; page heading **Import Data**) and either click **Import Sample data/ Folder** or upload `accounts.csv`, `claims.csv`, `payments.csv`, and `activities.csv` from `data/`. Files are classified by filename keywords (`accounts`, `claims`, `payments`, `activities`) or unique required CSV headers.
 
-Re-imports are idempotent. They preserve manual analyst status changes, never reopen `Denied - Final` from CSV (`DENIED_FINAL_CSV_STATUS_PRESERVED`), and never overwrite analyst notes.
+Re-imports are idempotent. They preserve manual analyst status changes, never reopen `Denied - Final` from CSV (`DENIED_FINAL_CSV_STATUS_PRESERVED`), never overwrite analyst notes, and bump a claim's `version` only when its data changes. Weekly files with dirty rows import row by row. Odd casing, en dashes, and new date or money formats are normalized. A bad non-key cell is stored blank and flagged instead of dropping the claim. Payments with a bad date, blank reference, negative or `$0` amount, or a conflicting reference are held in the unmatched list rather than dropped or counted as cash. `backend/tests/fixtures/unseen_week/` shows each case; rules are in [DECISIONS.md](DECISIONS.md) §1.12. Existing databases need `alembic upgrade head` from `backend/` for the payment hold columns.
 
 ### C. Sign in
 
