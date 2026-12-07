@@ -220,7 +220,7 @@ export function ImportPage() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
+        <div className="page-head tone-hold">
           <p className="kicker">Intake</p>
           <div className="flex items-center gap-1.5">
             <h1 className="text-xl font-semibold tracking-tight text-ink">
@@ -506,7 +506,7 @@ export function ImportPage() {
             </div>
 
             {/* Entity Counts Grid */}
-            <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="mt-5 max-w-3xl divide-y divide-line border-y border-line">
               <CountCard
                 label="Accounts"
                 counts={displayedResult.counts.accounts}
@@ -600,8 +600,10 @@ export function ImportPage() {
             </button>
           </p>
         ) : quarantinedPayments.length === 0 ? (
-          <div className="px-6 py-10 text-center text-sm text-dim">
-            <CheckCircle2 aria-hidden="true" className="mx-auto mb-2 h-6 w-6 text-ok" />
+          <div className="bg-ok-soft/40 px-6 py-10 text-center text-sm text-muted">
+            <span className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-ok-soft text-ok">
+              <CheckCircle2 aria-hidden="true" className="h-5 w-5" />
+            </span>
             No quarantined unmatched payments right now.
           </div>
         ) : (
@@ -716,14 +718,14 @@ function CountCard({
   counts: ImportEntityCounts;
 }) {
   return (
-    <div className=" border border-line bg-canvas/60 p-4">
-      <div className="text-xs font-semibold uppercase tracking-wide text-dim">
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-5 gap-y-1 py-2 sm:grid-cols-[8rem_5rem_minmax(0,1fr)]">
+      <div className="text-sm font-medium text-ink">
         {label}
       </div>
-      <div className="mt-1.5 text-2xl font-bold tabular-nums text-ink">
+      <div className="text-right font-mono text-sm font-semibold tabular-nums text-ink">
         {counts.processed}
       </div>
-      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted tabular-nums">
+      <div className="col-span-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted tabular-nums sm:col-span-1">
         <span className="text-ok font-medium">+{counts.inserted} new</span>
         {counts.updated > 0 && (
           <span className="text-accent-fg font-medium">

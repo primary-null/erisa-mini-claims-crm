@@ -9,6 +9,7 @@ interface MetricRailItem {
   hint?: string;
   detail?: ReactNode;
   tone?: "default" | "critical" | "warn" | "ok" | "hold";
+  emphasis?: "hero";
   onClick?: () => void;
 }
 
@@ -19,7 +20,7 @@ function MetricCell({ item }: { item: MetricRailItem }) {
     <Tag
       type={item.onClick ? "button" : undefined}
       tabIndex={!item.onClick && item.detail ? 0 : undefined}
-      className={`metric-cell metric-${item.tone ?? "default"} ${item.onClick ? "group metric-click" : ""}`}
+      className={`metric-cell metric-${item.tone ?? "default"} ${item.emphasis === "hero" ? "metric-hero" : ""} ${item.onClick ? "group metric-click" : ""}`}
       {...mergeHoverTrigger(hover.trigger, { onClick: item.onClick })}
       {...hover.description}
     >
@@ -44,15 +45,21 @@ export function MetricRail({
   label,
   help,
   tourId,
+  variant,
 }: {
   pairs: { label: string; items: [MetricRailItem, MetricRailItem] }[];
   label: string;
   /** A "?" HelpTip shown in the rail's top-right corner. */
   help?: ReactNode;
   tourId?: string;
+  variant?: "open";
 }) {
   return (
-    <section aria-label={label} className="metric-rail" data-tour={tourId}>
+    <section
+      aria-label={label}
+      className={`metric-rail ${variant === "open" ? "metric-rail--open" : ""}`}
+      data-tour={tourId}
+    >
       {help ? <div className="metric-rail-help">{help}</div> : null}
       {pairs.map((pair) => (
         <div key={pair.label} role="group" aria-label={pair.label} className="metric-pair">

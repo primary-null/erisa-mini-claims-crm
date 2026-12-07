@@ -179,12 +179,17 @@ export function WorkQueuePage() {
     (sum, claim) => sum + claim.remaining_owed_cents, 0,
   );
   const todayCount = summary?.view_counts?.today;
+  // "All clear": the Work Today view is empty with nothing filtering it out.
+  const allClear =
+    view === "today" &&
+    !hasActiveFilters &&
+    !(pinnedOnly && (data?.pinned_count ?? 0) > 0);
   const activeTabMeta = TABS.find((t) => t.id === view) ?? TABS[0];
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
+        <div className="page-head tone-accent">
           <p className="kicker">Live queue</p>
           <div className="flex items-center gap-1.5">
             <h1 className="text-xl font-semibold tracking-tight text-ink">
@@ -210,6 +215,7 @@ export function WorkQueuePage() {
       </div>
 
       <MetricRail
+        variant="open"
         label="Queue summary"
         tourId="queue-summary"
         help={<HelpTip topic="queue.summary" />}
@@ -542,8 +548,8 @@ export function WorkQueuePage() {
           !claimsQuery.isPlaceholderData &&
           !claimsQuery.isError &&
           items.length === 0 && (
-            <div className="px-6 py-14 text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-lift text-dim">
+            <div className={`px-6 py-14 text-center ${allClear ? "bg-ok-soft/40" : ""}`}>
+              <div className={`mx-auto flex h-12 w-12 items-center justify-center rounded-full ${allClear ? "bg-ok-soft text-ok" : "bg-lift text-dim"}`}>
                 {pinnedOnly && (data?.pinned_count ?? 0) > 0 ? (
                   <PinOff aria-hidden="true" className="h-5 w-5" />
                 ) : hasActiveFilters ? (

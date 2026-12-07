@@ -155,7 +155,7 @@ export function DashboardPage() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
+        <div className="page-head tone-ok">
           <p className="kicker">Overview</p>
           <h1 className="text-xl font-semibold tracking-tight text-ink">
             Recovery Dashboard
@@ -252,6 +252,7 @@ export function DashboardPage() {
                     : "Matched payments only",
                   detail: kpis && `${formatUsd(kpis.total_recovered_cents)} verified recovered across ${kpis.total_matched_payment_count} matched payments. ${formatUsd(kpis.open_balance_cents)} remaining in the open pipeline.`,
                   tone: "ok",
+                  emphasis: "hero",
                 },
                 {
                   id: "period",
@@ -427,9 +428,9 @@ export function DashboardPage() {
           {/* Recovery Over Time */}
           <CollapseSection
             id="dashboard-over-time"
-            title="Verified Recovery Over Time"
+            title={<span className="text-base">Verified Recovery Over Time</span>}
             defaultOpen
-            className="border border-line bg-surface p-5"
+            className="border-t-2 border-ink pt-3"
           >
             <div className="mb-4">
               <p className="text-xs text-dim">
@@ -504,9 +505,9 @@ export function DashboardPage() {
             {/* By Hospital */}
             <CollapseSection
               id="dashboard-by-hospital"
-              title="Recovery by Hospital"
+              title={<span className="text-base">Recovery by Hospital</span>}
               defaultOpen
-              className="border border-line bg-surface p-5"
+              className="border-t-2 border-ink pt-3"
             >
               <div className="mb-4">
                 <p className="text-xs text-dim">
@@ -570,9 +571,9 @@ export function DashboardPage() {
             {/* By Payer */}
             <CollapseSection
               id="dashboard-by-payer"
-              title="Recovery by Payer"
+              title={<span className="text-base">Recovery by Payer</span>}
               defaultOpen
-              className="border border-line bg-surface p-5"
+              className="border-t-2 border-ink pt-3"
             >
               <div className="mb-4">
                 <p className="text-xs text-dim">
