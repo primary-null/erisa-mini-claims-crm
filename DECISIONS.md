@@ -1,6 +1,6 @@
 # Engineering Decisions & Data Audit (`erisa-mini-claims-crm`)
 
-This document records the data anomalies discovered in the sample CSV exports (`data/`), the general domain rules implemented to handle them safely, our merge/re-import policy, security/PHI boundaries, and tradeoffs made for this take-home.
+This document records the data anomalies discovered in the sample CSV exports (`data/`), the domain rules implemented to handle them safely, our merge/re-import policy, security/PHI boundaries, and architecture tradeoffs.
 
 ---
 
@@ -59,10 +59,10 @@ A full audit of the 4 sample CSVs (`accounts.csv`: 8 rows, `claims.csv`: 65 rows
 
 ### 1.10 Status vs. Verified Cash Mismatches
 - **Evidence**:
-  - `H08/3550469`: status `Paid`, `$0.00` matched payments -> `PAID_WITHOUT_PAYMENT`. Excluded from `view=today` and routed to `view=exceptions`.
+  - `H08/3550469`: status `Paid`, `$0.00` matched payments -> `PAID_WITHOUT_PAYMENT`. Excluded from `view=today` and `view=closed`, and routed to `view=exceptions`.
   - `H01/7657979`: status `Appealed`, `$45,194.37` paid == `$45,194.37` expected -> `FULLY_PAID_STILL_OPEN`.
   - `H03/4275786`: status `Denied - Final`, `$2,150.00` paid -> `PAYMENT_ON_FINAL_DENIAL`.
-- **Rule**: Status is workflow state; cash truth comes strictly from matched `payments`. Flags are recomputed on import, payment reconciliation, and status updates.
+- **Rule**: Status is workflow state; cash truth comes strictly from matched `payments`. `Paid` claims with matched cash and `$0` remaining owed (or `Denied - Final`) belong to `view=closed`; `Paid` claims with remaining owed (`PAID_WITH_REMAINING_BALANCE`) remain in `view=today` (or `view=expired` if past deadline) and `view=exceptions`. Flags are recomputed on import, payment reconciliation, and status updates.
 
 ### 1.11 Activity Type/Text Mismatch, PHI, and Prompt Injection
 - **Evidence**:
@@ -72,13 +72,15 @@ A full audit of the 4 sample CSVs (`accounts.csv`: 8 rows, `claims.csv`: 65 rows
   - **Walkthrough note:** `H04/7738390` stays `In Review` with **$0.00 matched payments**. The `$2,780.55` remittance (`PMT-243161`) is on **`H04/7837256`**, a different claim. The model must not treat the injection note as cash.
 - **Rule**:
   - Never silently rewrite `activities.type`; preserve source fidelity (an informational `ImportIssue` is logged when heuristic mismatch is detected).
-  - AI endpoints scrub PHI (`patient_ref`, `DOB` + dates, `PT-*`, `MBR-*`, `SSN`, email, phone) before constructing any LLM prompt.
-  - Notes are wrapped in `<untrusted_call_notes>...</untrusted_call_notes>`, system instructions explicitly mark note text as untrusted data, verified DB facts are supplied in a separate `<verified_claim_facts>` block, and the LLM has zero tool/write access.
+  - AI endpoints scrub PHI (`patient_ref`, `DOB` + dates, `PT-*`, `MBR-*`, `SSN`, email, phone) from any model output.
+  - Claim prompts send `<verified_claim_facts>` containing allowlisted ledger facts, relative `status_history` (`days_ago`), and `activity_timeline` (`type` and `days_ago`) only. Call-note text, `patient_ref`, claim numbers, and exact calendar dates stay local and are never sent to the model. Both AI claim summaries and AI dashboard narratives verify any dollar amounts in the output against ledger figures (falling back to a deterministic ledger brief if unsupported dollars or false `Paid` claims appear). The UI always renders status and cash from the database, not from model prose, and the LLM has zero tool/write access.
   - `audit_logs` stores zero PHI (no `patient_ref`, no activity note text, no member IDs/DOBs/emails).
 
 ---
 
 ## 2. Re-Import & Merge Policy
+
+- **Classification & Order**: Uploaded or directory CSVs are classified by filename keywords (`accounts`, `claims`, `payments`, `activities`) or unique required CSV headers, then processed in dependency order (`accounts` → `claims` → `payments` → `activities`).
 
 1. **Accounts**: Upsert by `account_id` (`hospital_name`, `city`, `state`).
 2. **Claims** (keyed by `(account_id, normalized_claim_number)`):
@@ -86,7 +88,7 @@ A full audit of the 4 sample CSVs (`accounts.csv`: 8 rows, `claims.csv`: 65 rows
    - Existing claim with `incoming.source_created_at < existing.source_created_at`: reject stale update, keep existing row untouched, emit `STALE_CLAIM_VERSION_SKIPPED` issue.
    - Existing claim with `incoming.source_created_at >= existing.source_created_at`:
      - Update source attributes (`raw_claim_number`, `patient_ref`, `payer_id`, `date_of_service`, `billed_amount_cents`, `expected_amount_cents`, `denial_date`, `denial_received_date`, `appeal_deadline`, `denial_reason`, `next_follow_up`, `source_created_at`, import flags).
-     - **Preserve analyst status**: if the claim has any manual status transition (`claim_status_history.source == 'manual'`), keep the analyst's current `status` rather than silently reverting it to the CSV export's status. If the incoming CSV status differs, log an informational `STATUS_CONFLICT_PRESERVED_ANALYST_STATUS` issue in `import_issues`. If no manual status change exists, update `status` when `incoming.status != existing.status` and append to `claim_status_history` (`source='import'`).
+     - **Preserve analyst status**: if the claim has any manual status transition (`claim_status_history.source == 'manual'`), keep the analyst's current `status` rather than silently reverting it to the CSV export's status. If the incoming CSV status differs, log an informational `STATUS_CONFLICT_PRESERVED_ANALYST_STATUS` issue in `import_issues`. If no manual status change exists, update `status` when `incoming.status != existing.status` and append to `claim_status_history` (`source='import'`), except `Denied - Final` which is never reopened by CSV (`DENIED_FINAL_CSV_STATUS_PRESERVED`) and can only be reopened by an analyst with a written reason.
      - **Preserve analyst notes**: manual activities (`activities.source == 'manual'`) and `activity_revisions` are never deleted or overwritten by CSV imports.
 3. **Payments**: Deduplicate globally on `reference_normalized`. Matching uses `(account_id, normalized_claim_number)`. Unmatched rows persist with `claim_id = NULL, is_unmatched = True` and are automatically reconciled whenever claims are imported. Blank `claim_number` values are rejected for claims/activities and quarantined for remittances; they never auto-reconcile.
 4. **Timestamps**: Offset-aware `created_at` values convert to UTC before naive storage. Naive hospital exports are treated as UTC.
@@ -96,10 +98,14 @@ A full audit of the 4 sample CSVs (`accounts.csv`: 8 rows, `claims.csv`: 65 rows
 
 ## 3. Architecture & Tradeoffs (What We Would Do With More Time)
 
-- **Database**: SQLite in WAL mode with `PRAGMA foreign_keys=ON` and integer-cent columns is clean and portable; moving to PostgreSQL requires only changing `DATABASE_URL` and running the existing Alembic migrations.
+- **Shipped in this checkout**: claim `version` optimistic concurrency on status updates (HTTP 409); CSV claim updates also bump `version`. Analysts attach unmatched remittances from Import (`POST` attach with a written reason). Communications stay optional (`COMMS_PROVIDER=stub` by default).
+- **Database**: SQLite in WAL mode with `PRAGMA foreign_keys=ON` and integer-cent columns is clean and portable; moving to PostgreSQL requires updating `DATABASE_URL` and running the existing Alembic migrations (SQLite PRAGMAs apply only when `DATABASE_URL` starts with `sqlite`).
 - **Work Queue Clock**: The reference date (`today`) is injectable via dependency override / service parameter so deadline buckets (`0..30d`, `expired < 0`, `>30d`) are deterministic in tests and easy to support per-timezone later.
 - **With More Time**:
-  - Add optimistic concurrency (`version` / `ETag`) on claim status updates and activity edits.
   - Add per-hospital / payer SLA policy tables (e.g., ERISA self-funded vs. fully insured state-mandated 60/90/180-day appeal windows).
   - Add streaming/chunked CSV ingestion with background job queue for multi-hundred-thousand-row payer feeds and fuzzy duplicate payment detection (same claim + amount + date with different reference).
-  - Add a dedicated UI/API endpoint to review and manually resolve `import_issues` and `unmatched` payments.
+  - Add a dedicated UI/API endpoint to review and resolve remaining `import_issues` (unmatched cash already attaches from Import).
+  - Communications stay optional: default `COMMS_PROVIDER=stub` so clone-and-run never needs Twilio keys. Live voice is a Programmable Voice REST API (click-to-call rings the analyst, then the payer), not a SIP PBX we host. SMS is HTTPS REST plus webhooks, not SMPP. Numbers are E.164. OS fallbacks are `tel:`, `sms:`, and `mailto:`.
+  - Map outbound SMS to existing activity type `Chat` (CSV types stay Call|Email|Chat|Note). Do not add a fifth CSV activity type.
+  - US A2P 10DLC brand/campaign registration is required before real US SMS traffic; out of scope for this take-home.
+  - In-browser WebRTC softphone, call recording, IVR, RCS, and WhatsApp are later. Telnyx/Vonage can implement the same CommunicationsPort as Twilio.

@@ -1,8 +1,56 @@
 # ERISA Recovery Mini Claims CRM
 
-FastAPI + SQLite + React CRM for tracking denied/underpaid healthcare claims, reconciling payer remittances, managing analyst follow-up workflows, and generating read-only PHI-scrubbed AI summaries.
+A claims desk for denied and underpaid hospital accounts: integer-cent ledger, work-queue views, CSV import traps, and optional PHI-scrubbed local AI.
 
-See [DECISIONS.md](DECISIONS.md) for the full CSV data audit, merge policy, and architectural notes, and [API_CONTRACT.md](API_CONTRACT.md) for the shared API contract.
+See [DECISIONS.md](DECISIONS.md) for the sample CSV audit and merge rules, and [API_CONTRACT.md](API_CONTRACT.md) for the HTTP contract.
+
+## Features
+
+- **Work queue** — Work Today, Data Exceptions, Expired Window, Closed / Resolved. Closed is `Denied - Final` or `Paid` with matched cash and `$0.00` remaining.
+- **Cash is remittance** — Verified paid comes only from matched `payments` rows, not from claim status or call notes.
+- **Import traps** — Composite claim identity, sentinel dates, unmatched remittances held on Import until an analyst attaches them. Details in [DECISIONS.md](DECISIONS.md).
+- **Reopen guardrails** — Leaving `Denied - Final` requires a written reason; marking `Paid` at `$0.00` cash needs an extra acknowledgment.
+- **Dashboard** — Period filter (for example **Nov 2026**), hospital/payer breakdowns, **Quarantined** KPI for unmatched cash.
+- **Optional AI** — Read-only summaries from allowlisted ledger facts. Activity-note text is not sent to the model.
+- **Auth** — HttpOnly `SameSite=Lax` cookie JWT. Communications default to an offline stub (`COMMS_PROVIDER=stub`).
+
+<p>
+<img src="docs/screenshots/01-login.png" alt="Sign-in with seeded demo accounts" width="48%" />
+<img src="docs/screenshots/02-work-today.png" alt="Work Today queue" width="48%" />
+</p>
+<p>
+<img src="docs/screenshots/03-data-exceptions.png" alt="Data Exceptions including Paid with $0 cash" width="48%" />
+<img src="docs/screenshots/04-claim-detail.png" alt="Claim detail cash bar on H08/3550469" width="48%" />
+</p>
+<p>
+<img src="docs/screenshots/05-reopen-modal.png" alt="Reopen Denied-Final reason modal" width="48%" />
+<img src="docs/screenshots/07-dashboard-nov-2026.png" alt="Recovery dashboard filtered to Nov 2026" width="48%" />
+</p>
+<p>
+<img src="docs/screenshots/06-dashboard-all.png" alt="Recovery dashboard all months" width="48%" />
+<img src="docs/screenshots/08-import-unmatched.png" alt="Unmatched remittance PMT-243142 on Import" width="48%" />
+</p>
+
+More captures (command palette, dark Work Today): [docs/screenshots](docs/screenshots/). Test counts: [docs/evidence](docs/evidence/SUMMARY.md).
+
+## Stack
+
+FastAPI, SQLAlchemy, Alembic, SQLite WAL, integer cents. React, Vite, TypeScript, TanStack Query. pytest and Vitest. Optional Ollama through its OpenAI-compatible API (`LLM_TIMEOUT_SECONDS=120`). Cookie session, not `localStorage` tokens.
+
+## How it was built
+
+Human-directed, with LLMs as implementers — not an unattended codegen dump.
+
+I owned the product rules: cash is remittance, claims are `(hospital, claim number)`, CSV traps stay in the ledger, `Denied - Final` does not reopen without a written reason, and call-note text never goes to a model. I reviewed the desk in the browser and gated what ships. Models drafted and iterated under that direction; they did not get to redefine the invariants.
+
+Work was split by job, not by “ask one chat for the whole repo”:
+
+- **Grok** — architecture, contracts, and review
+- **Claude** — backend (importer, integer-cent ledger, auth, API)
+- **GPT** — analyst desk (queue, claim workspace, keyboard)
+- **Gemini** (via Antigravity) — tightly scoped tasks from written briefs
+
+The desk also **uses** AI: optional local Ollama (OpenAI-compatible Chat Completions) for read-only claim and dashboard briefs. Prompts are allowlisted ledger facts. Identifiers, exact calendar dates, and activity notes stay on the machine.
 
 ## Quickstart (Backend from Empty DB)
 
@@ -31,10 +79,11 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ### Environment Variables
 Copy `.env.example` (or `backend/.env.example`) to `.env` if customizing settings:
 - `DATABASE_URL` (default `sqlite:///./erisa_crm.db`)
-- `JWT_SECRET_KEY`
+- `JWT_SECRET_KEY` (the example placeholder is for local demo only; the API logs a warning with it and refuses to start when `COOKIE_SECURE=true`)
 - `LLM_BASE_URL` (e.g. `http://localhost:11434/v1` for Ollama)
-- `LLM_MODEL` (e.g. `llama3.1`)
+- `LLM_MODEL` (e.g. `llama3.2` after `ollama pull llama3.2`). Any OpenAI-compatible Chat Completions model name your server actually serves is valid. `llama3.1` also works if you have pulled it; copying `llama3.1` into `.env` on a machine that only has `llama3.2` returns a model-not-found error from Ollama.
 - `LLM_API_KEY` (never returned by `/health` or any API endpoint)
+- `LLM_TIMEOUT_SECONDS=120` (cold local models can take ~90s; a 15s timeout will HTTP 503)
 
 ### Frontend (second terminal)
 
@@ -44,7 +93,7 @@ npm install
 npm run dev
 ```
 
-Open http://127.0.0.1:5173. Vite proxies `/api` and `/health` to the FastAPI process above. Sign-in uses an HttpOnly `SameSite=Lax` cookie (`credentials: 'include'`); the JWT is never stored in `localStorage`.
+Open http://localhost:5173 (Vite typically binds `localhost`, not `127.0.0.1`). Vite proxies `/api` and `/health` to the FastAPI process above. Sign-in uses an HttpOnly `SameSite=Lax` cookie (`credentials: 'include'`); the JWT is never stored in `localStorage`.
 
 ### Frontend / Vite Proxy Note
 If you change ports, keep the proxy (or `VITE_API_BASE_URL`) pointed at the FastAPI host so cookies still flow on the same browser origin.
@@ -54,6 +103,11 @@ If you change ports, keep the proxy (or `VITE_API_BASE_URL`) pointed at the Fast
 ```bash
 cd backend
 pytest -v
+```
+
+```bash
+cd frontend
+npm test
 ```
 
 ## Reviewer walkthrough (sample data)
@@ -71,45 +125,47 @@ alembic upgrade head
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Terminal 2 (Vite dev server on `127.0.0.1:5173`; Vite already proxies `/api` and `/health` to `127.0.0.1:8000`):
+Terminal 2 (Vite dev server; open http://localhost:5173 — Vite binds localhost / [::1], not 127.0.0.1. Vite already proxies `/api` and `/health` to `127.0.0.1:8000`):
 
 ```bash
 cd frontend
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173`.
+Open `http://localhost:5173`.
 
-### B. Sign in
+Keyboard shortcuts in the signed-in app: press `g` then `q` for Work Queue, `g` then `d` for Dashboard, `g` then `i` for Import, `g` then `s` for Settings, `Ctrl/Cmd+K` for the command palette, and `/` to focus the work-queue search (opens Filters if they were collapsed).
+
+### B. Import sample CSVs (if the database is empty)
+
+Sample CSVs live in `data/` at the repo root and must not be edited. Load them using either option:
+
+- **CLI (from `backend/`, before sign-in)**:
+  ```bash
+  cd backend
+  python -m app.cli import-dir ../data
+  ```
+- **UI (after sign-in)**: Open **Import** (`/import`; page heading **Import Data**) and either click **Import Sample data/ Folder** or upload `accounts.csv`, `claims.csv`, `payments.csv`, and `activities.csv` from `data/`. Files are classified by filename keywords (`accounts`, `claims`, `payments`, `activities`) or unique required CSV headers.
+
+Re-imports are idempotent. They preserve manual analyst status changes, never reopen `Denied - Final` from CSV (`DENIED_FINAL_CSV_STATUS_PRESERVED`), and never overwrite analyst notes.
+
+### C. Sign in
 
 Sign in with the seeded analyst account:
 
 - Email: `k.nguyen@erisarecovery.com`
 - Password: `AnalystDemo!1`
 
-### C. Import sample CSVs (if the database is empty)
-
-Sample CSVs live in `data/` at the repo root and must not be edited. Load them using either option:
-
-- **CLI (from `backend/`)**:
-  ```bash
-  cd backend
-  python -m app.cli import-dir ../data
-  ```
-- **UI**: Open **Import Data** (`/import`) and either click **Import Sample data/ Folder** or upload `accounts.csv`, `claims.csv`, `payments.csv`, and `activities.csv` from `data/`.
-
-Re-imports are idempotent and preserve manual analyst status changes and notes.
-
 ### D. Inspect Work Queue views
 
 Review the four Work Queue tabs:
 
-- **Work Today**: open claims sorted by urgent appeal deadlines (0–30 days), then missing/invalid dates by remaining balance, then standard timelines (>30 days).
+- **Work Today**: open claims and `Paid` claims with remaining owed (when not past deadline), sorted by urgent appeal deadlines (0–30 days), then missing/invalid dates by remaining balance, then standard timelines (>30 days).
 - **Data Exceptions**: claims with data-quality flags (missing/sentinel denial dates, impossible date order, blank payers, or status/cash mismatches).
-- **Expired Window**: open claims whose 180-day appeal window has elapsed.
-- **Closed / Resolved**: claims finalized as `Paid` (with matched cash) or `Denied - Final`.
+- **Expired Window**: open (or `Paid` with remaining owed) claims whose 180-day appeal window has elapsed.
+- **Closed / Resolved**: claims finalized as `Paid` with matched cash and `$0.00` remaining owed, or `Denied - Final`. `Paid` with remaining owed stays on **Work Today** (or **Expired Window** if past deadline) and **Data Exceptions**.
 
-Note `H08/3550469`: its CSV status is `Paid` with `$0.00` in matched cash, so it is flagged `PAID_WITHOUT_PAYMENT` and routed to **Data Exceptions**, not **Closed / Resolved**.
+Note `H08/3550469`: its CSV status is `Paid` with `$0.00` in matched cash, so it is flagged `PAID_WITHOUT_PAYMENT` and routed to **Data Exceptions**, not **Work Today** or **Closed / Resolved**.
 
 ### E. Verify PHI redaction, prompt-injection isolation, and claim identity (`H04/7738390`)
 
@@ -117,7 +173,7 @@ Open hospital `H04`, claim `7738390`:
 
 - Status is `In Review` and **Verified Paid** is `$0.00`.
 - Its activity notes contain PHI (`PT-81019`, DOB, member ID) and a prompt-injection line attempting to mark the claim paid in full.
-- **AI Claim Summary** is read-only and never modifies ledger state; verified cash remains `$0.00`.
+- **AI Claim Summary** is a read-only history brief built from allowlisted ledger facts, relative `status_history`, and activity types. Call-note text, claim numbers, patient identifiers, and exact calendar dates are not sent to the model. The page always shows status and cash from the database; verified cash remains `$0.00`.
 - The `$2,780.55` remittance `PMT-243161` belongs to `H04/7837256`, a different claim (and is deduplicated across 3 rows in `payments.csv`).
 
 ### F. Test `Denied - Final` reopen guardrails (`H07/437517A`)
@@ -125,29 +181,51 @@ Open hospital `H04`, claim `7738390`:
 Open hospital `H07`, claim `437517A` (currently `Denied - Final`, deduplicated from `437517a`):
 
 - Changing status away from `Denied - Final` requires a non-empty written reason in the reopen modal (and returns HTTP `422` from the API if omitted).
-- Moving `H07/437517A` to `Paid` while verified matched cash is `$0.00` also requires checking the `$0.00` acknowledgment checkbox in the modal.
+- Moving `H07/437517A` to `Paid` while verified matched cash is `$0.00` first asks for an explicit cash confirmation, then still requires the written reopen reason (and a `$0.00` acknowledgment in the modal). The API also requires `confirm_zero_cash=true`.
 
-### G. Money and status invariants
+### G. Verify Recovery Dashboard (All Months vs. November 2026)
+
+Open **Dashboard** (`/dashboard`):
+
+- **All Months** (default, no `month` query param or `month=all`): shows all-time matched recoveries (**$104,782.69** across **13** matched payments; `PMT-243161` deduplicated across 3 CSV rows), **This calendar month** using the current calendar month (`$0.00` in December 2026 for the sample CSVs), a **Quarantined** KPI (**$1,500.00**, `1 unmatched held`). Click that KPI to open **Import**, where unmatched remittance `PMT-243142` for `H02/7837256` is listed. `Unknown Payer` is **$11,925.41** across `H02/3298254` and `H02/8629464`.
+- Select **Nov 2026** (`2026-11`) in the month dropdown: filters **Verified Recovered**, matched payment count, and hospital/payer recovered breakdowns to November 2026 (**$99,078.19** across **12** matched payments, excluding October's `$5,704.50` payment `PMT-242983`) and highlights `$99,078.19` in the period KPI card, while **Verified Recovery Over Time** still shows both `2026-10` and `2026-11`.
+- **Recovery brief** (badge **PHI redacted**, button **Generate Summary**) is read-only and checks any dollar amounts in the output against dashboard ledger totals (falling back to a deterministic ledger summary if unsupported amounts appear).
+
+### H. Money and status invariants
 
 - All monetary values are integer cents (`*_cents`) in the database and API; the UI formats USD.
 - Matched `payments` rows are the sole source of cash truth; CSV/claim `status` is workflow state.
 
-### H. Optional local AI (Ollama)
+### I. Optional local AI (Ollama)
 
 If you have Ollama running locally, set these environment variables before starting the backend:
 
 ```bash
-LLM_BASE_URL=http://127.0.0.1:11434/v1
-LLM_MODEL=llama3.1
+LLM_BASE_URL=http://localhost:11434/v1
+LLM_MODEL=llama3.2
+LLM_TIMEOUT_SECONDS=120
 ```
+
+Pull that model first (`ollama pull llama3.2`). Any OpenAI-compatible Chat Completions name your server actually serves is valid. Until an admin pins a model in Settings, `LLM_MODEL` from `.env` is the desk default.
 
 If unset, AI buttons return HTTP `503` with a graceful UI message and the rest of the application continues to work.
 
-### I. Run tests
+### Communications (optional)
+
+Outbound Call/SMS from a claim is optional. Default `COMMS_PROVIDER=stub` records a Call or Chat activity and never calls a carrier. Live Twilio is configured only through `COMMS_PROVIDER`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_E164`, and `PUBLIC_BASE_URL` (see `.env.example`). After pulling this code, existing local SQLite databases need `alembic upgrade head` from `backend/` so the `comms_events` table exists. Sample CSVs have no phone numbers; the desk UI uses paste-in E.164 and fictional `+1555` demo numbers.
+
+### J. Run tests
 
 ```bash
 cd backend
 pytest -v
 ```
 
-Runs the backend test suite (14+ tests covering ingestion, deduplication, payment matching/quarantine, work-queue sorting, reopen guardrails, directory-import path confinement, and PHI/prompt-injection boundaries).
+Runs the backend test suite (**144** tests; see [docs/evidence](docs/evidence/SUMMARY.md)). Coverage includes ingestion, deduplication, payment matching/quarantine, dashboard month filtering and exact cents, work-queue sorting, reopen guardrails, directory-import path confinement, unseen weekly CSV row isolation, PHI/prompt-injection boundaries, click-to-call/SMS stub, E.164 validation, Twilio signature checks, `X-Request-ID`, claim status `version` / 409, unmatched-payment attach, local Ollama runtime/warmup, and warmup-then-generate.
+
+```bash
+cd frontend
+npm test
+```
+
+Vitest covers flag labels and field stamps, DeadlineBadge Closed parity, theme helpers, the Denied-Final reopen modal, Reach payer, command palette, idle timeout, session restore, pins, Local AI chip/notify, query persist, Settings, and warmup-then-generate (`npm test`: **20 files / 78 tests**).
