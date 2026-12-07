@@ -429,9 +429,15 @@ def _model_text_list(value: object) -> list[str]:
 def _clean_model_text(text: str, aliases: dict[str, str]) -> str:
     # JSON decoders can accept escaped lone surrogates that cannot be sent as UTF-8.
     cleaned = scrub_phi(text.strip().encode("utf-8", errors="replace").decode("utf-8"))
-    # Display labels can contain dollar signs or PHI-like text, so restore them after
-    # checking model-generated amounts and scrubbing model-generated text.
-    return _DISPLAY_ALIAS.sub(lambda match: aliases.get(match[0].title(), match[0]), cleaned)
+    # Names are restored after the dollar check and PHI scrub of the model's text, so a
+    # name is only swapped back in when it would pass those checks itself. Otherwise the
+    # reply keeps the placeholder; the page still shows the real name beside it.
+    safe = {alias: name for alias, name in aliases.items() if _is_safe_display_name(name)}
+    return _DISPLAY_ALIAS.sub(lambda match: safe.get(match[0].title(), match[0]), cleaned)
+
+
+def _is_safe_display_name(name: str) -> bool:
+    return bool(name) and scrub_phi(name) == name and not _USD_IN_TEXT.search(name)
 
 
 def generate_claim_ai_summary(

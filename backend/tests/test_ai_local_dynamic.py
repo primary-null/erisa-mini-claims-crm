@@ -273,11 +273,41 @@ def test_chat_uses_local_display_aliases(
         assert summary.json()["summary"].startswith("Workflow status is In Review")
         assert narrative.json()["narrative"].startswith("Matched recoveries total")
     else:
-        expected = f"{hospital_name} worked with {payer_name}."
-        assert summary.json()["summary"] == narrative.json()["narrative"] == expected
-        assert summary.json()["bullets"] == [hospital_name]
-        assert summary.json()["next_steps"] == [f"Follow up with {payer_name}."]
-        assert narrative.json()["highlights"] == [payer_name]
+        # These names carry identifier-like text and a dollar amount, so they would fail
+        # the PHI and dollar checks: the reply keeps the placeholders.
+        assert summary.json()["summary"] == "Hospital 1 worked with Payer 1."
+        assert summary.json()["bullets"] == ["Hospital 1"]
+        assert summary.json()["next_steps"] == ["Follow up with Payer 1."]
+        assert narrative.json()["narrative"] == (
+            f"Hospital {hospital_index + 1} worked with Payer {payer_index + 1}."
+        )
+        combined = json.dumps([summary.json(), narrative.json()])
+        assert "PT-99999" not in combined and "MBR-123456" not in combined
+        assert "$8.88" not in combined
+
+
+def test_clean_display_names_are_restored_in_the_reply(
+    auth_client, db, local_settings, h04_claim_id, monkeypatch
+):
+    claim = db.get(Claim, h04_claim_id)
+    claim.account.hospital_name = "Mercy General"
+    claim.payer.name = "Example Health"
+    db.commit()
+
+    def handler(request):
+        raw = request.content.decode("utf-8")
+        assert "Mercy General" not in raw and "Example Health" not in raw
+        return _chat_ok({
+            "summary": "Hospital 1 worked with Payer 1.",
+            "bullets": [],
+            "next_steps": ["Follow up with Payer 1."],
+        })
+
+    _patch_httpx(monkeypatch, handler)
+    summary = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
+    assert summary.status_code == 200
+    assert summary.json()["summary"] == "Mercy General worked with Example Health."
+    assert summary.json()["next_steps"] == ["Follow up with Example Health."]
 
 
 @pytest.mark.parametrize("status", [400, 404])
