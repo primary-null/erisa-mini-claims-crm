@@ -37,6 +37,11 @@ class Payment(Base):
     source_key: Mapped[str | None] = mapped_column(
         String(200), unique=True, nullable=True, index=True
     )
+    # The import identity this row had before a later file corrected it. A replay of the
+    # original malformed row matches it and is skipped as a duplicate.
+    superseded_source_key: Mapped[str | None] = mapped_column(
+        String(200), unique=True, nullable=True, index=True
+    )
     # Import hold flags (see normalization.PAYMENT_HOLD_FLAGS). A flagged payment is held
     # unmatched and is never auto-reconciled.
     data_quality_flags: Mapped[list[str]] = mapped_column(

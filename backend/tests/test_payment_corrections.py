@@ -1,4 +1,5 @@
-"""A corrected re-send updates the held row it corrects instead of adding a payment."""
+"""Corrected re-sends never count cash twice: a date fix updates the held row in place,
+and a blank-reference match is held for an analyst."""
 
 from datetime import date
 
@@ -18,7 +19,7 @@ from tests.test_payment_dismissal import (
 )
 
 
-def test_attached_blank_reference_row_is_corrected_not_counted_twice(auth_client, db):
+def test_blank_reference_resend_is_held_not_counted_twice(auth_client, db):
     claim_id = _seed_claim(db)
     _import(db, "H01,100,2026-11-20,12.34,")
     (held,) = _payments(db)
@@ -26,57 +27,94 @@ def test_attached_blank_reference_row_is_corrected_not_counted_twice(auth_client
     assert _attach(auth_client, held.id, claim_id, confirm_held=True).status_code == 200
     assert _verified_cents(db) == 1234
 
+    # Same account, claim, amount, and date with a reference: maybe the corrected
+    # re-send, maybe a separate remittance. Held for an analyst, never counted again.
     week2 = _import(db, "H01,100,2026-11-20,12.34,PMT-777")
-    assert week2.summary["payments_corrected"] == 1
-    assert week2.summary["payments_matched"] == 0
-    assert week2.summary["payments_held"] == 0
-
-    (corrected,) = _payments(db)
-    assert corrected.id == held.id
-    assert corrected.reference_normalized == "PMT-777"
-    assert corrected.data_quality_flags == []
-    assert corrected.claim_id == claim_id and corrected.is_unmatched is False
-    assert corrected.source_key.startswith("PMT-777|")
+    assert week2.summary["payments_corrected"] == 0
+    assert week2.summary["payments_held"] == 1
+    original, new = _payments(db)
+    assert original.id == held.id and original.reference_normalized == ""
+    assert new.data_quality_flags == ["AMBIGUOUS_PAYMENT_CORRECTION"]
+    assert new.is_unmatched is True and new.claim_id is None
     assert _verified_cents(db) == 1234
-    assert "PAYMENT_CORRECTED_BY_RESEND" in _codes(db, week2)
-    audit = db.scalars(
-        select(AuditLog).where(AuditLog.action == "payment.corrected_by_resend")
+    issue = db.scalars(
+        select(ImportIssue).where(
+            ImportIssue.batch_id == week2.id, ImportIssue.code == "AMBIGUOUS_PAYMENT_CORRECTION"
+        )
     ).one()
-    assert audit.entity_id == str(held.id)
-    assert audit.details["cured_flag"] == "MISSING_PAYMENT_REFERENCE"
-    assert audit.details["attached_claim_id"] == claim_id
+    assert f"#{held.id}" in issue.message
 
-    # The corrected row now owns the clean identity: the same file again is a duplicate.
-    week3 = _import(db, "H01,100,2026-11-20,12.34,PMT-777")
-    assert week3.summary["payments_skipped_duplicate"] == 1
-    assert len(_payments(db)) == 1
-    assert _verified_cents(db) == 1234
-
-
-def test_unattached_blank_reference_row_is_corrected_then_auto_matched(db):
-    claim_id = _seed_claim(db)
-    _import(db, "H01,100,2026-11-20,12.34,")
-    assert _verified_cents(db) == 0
-
-    week2 = _import(db, "h01 ,100,11/20/2026,$12.34,pmt-777")
-    assert week2.summary["payments_corrected"] == 1
-    assert week2.summary["payments_reconciled"] == 1
-    (payment,) = _payments(db)
-    assert payment.reference_normalized == "PMT-777"
-    assert payment.claim_id == claim_id and payment.is_unmatched is False
+    # The analyst confirms it repeats the attached payment.
+    assert _dismiss(auth_client, new.id).status_code == 200
     assert _verified_cents(db) == 1234
     assert _quarantine(db).count == 0
 
+    # Replaying either version later changes nothing.
+    week3 = _import(db, "H01,100,2026-11-20,12.34,PMT-777")
+    week4 = _import(db, "H01,100,2026-11-20,12.34,")
+    assert week3.summary["payments_skipped_duplicate"] == 1
+    assert week4.summary["payments_skipped_duplicate"] == 1
+    assert len(_payments(db)) == 2
+    assert _verified_cents(db) == 1234
 
-def test_corrected_row_keeps_its_other_hold_flags(db):
+
+def test_separate_remittance_with_matching_fields_is_not_absorbed(auth_client, db):
+    claim_id = _seed_claim(db)
+    _import(db, "H01,100,2026-11-20,12.34,")
+    (held,) = _payments(db)
+    assert _attach(auth_client, held.id, claim_id, confirm_held=True).status_code == 200
+
+    week2 = _import(db, "H01,100,2026-11-20,12.34,PMT-999")
+    assert week2.summary["payments_corrected"] == 0
+    _, new = _payments(db)
+    assert _quarantine(db).count == 1
+    # The analyst knows it is a second, real payment and attaches it.
+    assert _attach(auth_client, new.id, claim_id, confirm_held=True).status_code == 200
+    assert _verified_cents(db) == 2468
+
+
+def test_bad_date_correction_keeps_its_other_hold_flags(db):
     _seed_claim(db)
-    _import(db, "H01,100,2026-11-20,-50.00,")
+    _import(db, "H01,100,not-a-date,-50.00,REV-1")
     week2 = _import(db, "H01,100,2026-11-20,-50.00,REV-1")
     assert week2.summary["payments_corrected"] == 1
     (payment,) = _payments(db)
     assert payment.data_quality_flags == ["NEGATIVE_PAYMENT"]
+    assert payment.payment_date == date(2026, 11, 20)
     assert payment.is_unmatched is True
     assert _verified_cents(db) == 0
+
+
+def test_replaying_the_original_bad_date_row_after_a_correction_is_a_duplicate(
+    auth_client, db
+):
+    claim_id = _seed_claim(db)
+    _import(db, "H01,100,not-a-date,12.34,PMT-888")
+    _import(db, "H01,100,2026-11-21,12.34,PMT-888")
+    (payment,) = _payments(db)
+    assert payment.claim_id == claim_id
+    assert payment.superseded_source_key is not None
+    assert _verified_cents(db) == 1234
+
+    replay = _import(db, "H01,100,not-a-date,12.34,PMT-888")
+    assert replay.summary["payments_skipped_duplicate"] == 1
+    assert replay.summary["payments_held"] == 0
+    assert len(_payments(db)) == 1
+    assert _verified_cents(db) == 1234
+
+
+def test_conflict_held_bad_date_row_is_never_auto_corrected(db):
+    _seed_claim(db)
+    _import(db, "H01,100,2026-11-01,50.00,PMT-555")
+    _import(db, "H01,100,not-a-date,12.34,PMT-555")
+    first, held = _payments(db)
+    assert "PAYMENT_REFERENCE_CONFLICT" in held.data_quality_flags
+
+    week3 = _import(db, "H01,100,2026-11-21,12.34,PMT-555")
+    assert week3.summary["payments_corrected"] == 0
+    assert week3.summary["payments_conflicts"] == 1
+    assert len(_payments(db)) == 3
+    assert _verified_cents(db) == 5000
 
 
 def test_held_bad_date_row_is_corrected_not_duplicated(db):
@@ -169,7 +207,10 @@ def test_filled_reference_already_used_elsewhere_is_held_as_conflict(db):
     assert week3.summary["payments_conflicts"] == 1
     payments = _payments(db)
     assert payments[1].reference_normalized == ""
-    assert payments[2].data_quality_flags == ["PAYMENT_REFERENCE_CONFLICT"]
+    assert set(payments[2].data_quality_flags) == {
+        "AMBIGUOUS_PAYMENT_CORRECTION",
+        "PAYMENT_REFERENCE_CONFLICT",
+    }
 
 
 def test_rows_in_the_same_file_do_not_correct_each_other(db):

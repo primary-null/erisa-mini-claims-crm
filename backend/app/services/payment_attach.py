@@ -33,7 +33,7 @@ _CONFIRM_REASONS = {
     "ZERO_PAYMENT": "it is a $0.00 payment",
     "MISSING_PAYMENT_REFERENCE": "it has no payment reference",
     "AMBIGUOUS_PAYMENT_CORRECTION": (
-        "it may be a corrected re-send of more than one earlier payment"
+        "it may be a corrected re-send of an earlier payment"
     ),
 }
 

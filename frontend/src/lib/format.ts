@@ -177,7 +177,7 @@ const FLAG_LABELS: Record<
     severity: "error",
   },
   ambiguous_payment_correction: {
-    label: "May be a corrected re-send of more than one earlier payment",
+    label: "May repeat an earlier payment (corrected re-send)",
     severity: "warning",
   },
 };

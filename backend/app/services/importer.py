@@ -775,8 +775,8 @@ _PAYMENT_HOLD_MESSAGES = {
     ),
     "MISSING_PAYMENT_REFERENCE": (
         "Blank payment reference; payment held unmatched (no reference to deduplicate on) "
-        "until an analyst reviews it. A re-send of this row with the reference filled in "
-        "updates it in place."
+        "until an analyst reviews it. A later row with the reference filled in is held "
+        "for review rather than counted again."
     ),
     "NEGATIVE_PAYMENT": (
         "Negative amount (reversal or recoupment); held unmatched and excluded from verified "
@@ -831,8 +831,12 @@ def _correction_candidates(
     - ``INVALID_PAYMENT_DATE``: same account, claim, amount and reference; the earlier
       row's date was unreadable and this row's date is real.
 
-    Rows from this same file, and rows dismissed as duplicates, are never candidates.
-    Returns (payment, flag cured) pairs.
+    Only the date case is applied automatically (the shared reference links the rows).
+    A blank-reference match holds the new row for an analyst instead, because the same
+    account, claim, amount, and date can also be a genuinely separate remittance.
+
+    Rows from this same file, rows dismissed as duplicates, and rows held for a
+    reference conflict are never candidates. Returns (payment, flag cured) pairs.
     """
     if not norm_ref or payment_date is None:
         return []
@@ -858,8 +862,11 @@ def _correction_candidates(
     for payment in db.scalars(
         base.where(Payment.reference_normalized == norm_ref).order_by(Payment.id)
     ):
-        if normalize_account_id(payment.account_id) == account_key and (
-            _stored_date_was_placeholder(payment)
+        if (
+            normalize_account_id(payment.account_id) == account_key
+            # A conflict hold is resolved by an analyst, never by a later import.
+            and "PAYMENT_REFERENCE_CONFLICT" not in (payment.data_quality_flags or [])
+            and _stored_date_was_placeholder(payment)
         ):
             found.append((payment, "INVALID_PAYMENT_DATE"))
     return found
@@ -907,6 +914,8 @@ def _apply_payment_correction(
         if previous_date != payment_date:
             change += f" (was {previous_date.isoformat()})"
     payment.source_key = source_key
+    if previous_key and payment.superseded_source_key is None:
+        payment.superseded_source_key = previous_key
     payment.data_quality_flags = [
         f for f in (payment.data_quality_flags or []) if f != cured_flag
     ]
@@ -1027,7 +1036,19 @@ def _import_payments(
             no_reference_seen[content_key] += 1
             source_key = payment_source_key(**key_args, occurrence=occurrence)
 
-        if db.scalar(select(Payment.id).where(Payment.source_key == source_key)) is not None:
+        # A replay of a row that a later file already corrected carries the identity the
+        # correction replaced, so it is a duplicate too.
+        if (
+            db.scalar(
+                select(Payment.id).where(
+                    or_(
+                        Payment.source_key == source_key,
+                        Payment.superseded_source_key == source_key,
+                    )
+                )
+            )
+            is not None
+        ):
             _add_issue(
                 db,
                 batch=batch,
@@ -1055,44 +1076,36 @@ def _import_payments(
             amount_cents=amount_cents,
             payment_date=payment_date,
         )
-        if len(candidates) == 1:
+        # Only a date fix is applied automatically: the shared reference ties the two rows
+        # together. A blank-reference match (same account, claim, amount, and date) cannot
+        # tell a corrected re-send from a separate remittance, so an analyst decides.
+        if len(candidates) == 1 and candidates[0][1] == "INVALID_PAYMENT_DATE":
             original, cured_flag = candidates[0]
-            # Filling in a blank reference must not collide with another payment that
-            # already carries it; that case is left to the conflict hold below.
-            reference_taken = cured_flag == "MISSING_PAYMENT_REFERENCE" and (
-                db.scalar(
-                    select(Payment.id).where(
-                        Payment.reference_normalized == norm_ref, Payment.id != original.id
-                    )
-                )
-                is not None
+            _apply_payment_correction(
+                db,
+                batch,
+                original,
+                cured_flag,
+                raw_ref=raw_ref,
+                norm_ref=norm_ref,
+                payment_date=payment_date,
+                source_key=source_key,
+                file_name=file_name,
+                row_num=row_num,
+                entity_key=entity_key,
             )
-            if not reference_taken:
-                _apply_payment_correction(
-                    db,
-                    batch,
-                    original,
-                    cured_flag,
-                    raw_ref=raw_ref,
-                    norm_ref=norm_ref,
-                    payment_date=payment_date,
-                    source_key=source_key,
-                    file_name=file_name,
-                    row_num=row_num,
-                    entity_key=entity_key,
-                )
-                summary["payments_corrected"] += 1
-                if original.claim_id is not None and not original.is_unmatched:
-                    touched_claim_ids.add(original.claim_id)
-                continue
-        elif len(candidates) > 1:
+            summary["payments_corrected"] += 1
+            if original.claim_id is not None and not original.is_unmatched:
+                touched_claim_ids.add(original.claim_id)
+            continue
+        if candidates:
             hold_flags.append(AMBIGUOUS_CORRECTION_FLAG)
             ids = ", ".join(f"#{p.id}" for p, _ in candidates)
             ambiguous_message = (
-                f"This row could be a corrected re-send of more than one earlier payment "
-                f"({ids}); none was changed and this row is held unmatched. If it repeats "
-                "one of them, dismiss it as a confirmed duplicate; if it is a separate "
-                "payment, attach it."
+                f"This row may be a corrected re-send of earlier payment {ids} (same account, "
+                "claim, and amount). Nothing was changed and this row is held unmatched so the "
+                "cash is not counted twice. If it repeats an earlier payment, dismiss it as a "
+                "confirmed duplicate; if it is a separate payment, attach it."
             )
 
         conflict_message = None
