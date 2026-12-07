@@ -92,13 +92,16 @@ def test_pins_are_private(auth_client, client, make_claims):
     assert auth_client.get(url).json()["pinned"] is True
 
 
-def test_pins_filter_and_sort_within_view(auth_client, make_claims, db):
+def test_pins_filter_without_overriding_deadline_order(auth_client, make_claims, db):
     urgent, pinned, second_pin, closed = make_claims(4)
+    db.get(Claim, pinned).appeal_deadline = FIXED_TEST_TODAY + timedelta(days=60)
+    db.get(Claim, second_pin).appeal_deadline = FIXED_TEST_TODAY + timedelta(days=60)
+    db.get(Claim, pinned).expected_amount_cents = 50
     db.get(Claim, closed).status = "Denied - Final"
     db.commit()
     queue_url = "/api/claims?view=today"
     assert [item["id"] for item in auth_client.get(queue_url).json()["items"]] == [
-        urgent, pinned, second_pin
+        urgent, second_pin, pinned
     ]
     for claim_id in (second_pin, pinned, closed):
         assert auth_client.post(f"/api/claims/{claim_id}/pin").status_code == 200
@@ -107,12 +110,13 @@ def test_pins_filter_and_sort_within_view(auth_client, make_claims, db):
     items = today["items"]
     assert today["pinned_count"] == 3
     assert [(item["id"], item["pinned"]) for item in items] == [
-        (pinned, True), (second_pin, True), (urgent, False)
+        (urgent, False), (second_pin, True), (pinned, True)
     ]
+    assert [item["days_until_deadline"] for item in items] == [0, 60, 60]
     filtered = auth_client.get(f"{queue_url}&pinned=true").json()
     assert filtered["total"] == 2
     assert filtered["pinned_count"] == 3
-    assert [item["id"] for item in filtered["items"]] == [pinned, second_pin]
+    assert [item["id"] for item in filtered["items"]] == [second_pin, pinned]
     searched = auth_client.get(f"{queue_url}&pinned=true&q=PIN-1").json()
     assert [item["id"] for item in searched["items"]] == [pinned]
     closed_view = auth_client.get("/api/claims?view=closed").json()

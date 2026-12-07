@@ -198,8 +198,6 @@ def query_work_queue(
     else:
         matched_items.sort(key=lambda x: (-x.paid_amount_cents, -x.expected_amount_cents, x.id))
 
-    # Stable sort preserves the existing view order within each pin group.
-    matched_items.sort(key=lambda item: not item.pinned)
     total = len(matched_items)
     start = (page - 1) * page_size
     end = start + page_size
