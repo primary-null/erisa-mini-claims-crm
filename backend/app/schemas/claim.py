@@ -47,6 +47,8 @@ class PaymentOut(BaseModel):
     reference_raw: str
     reference_normalized: str
     is_unmatched: bool
+    # Import hold flags still describing the remittance (see payment_attach).
+    data_quality_flags: list[str] = []
 
 
 class ClaimStatusHistoryOut(BaseModel):

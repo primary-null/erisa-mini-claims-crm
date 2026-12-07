@@ -2,6 +2,7 @@
 
 from datetime import date, datetime
 
+import pytest
 from sqlalchemy import select
 
 from app.models.account import Account
@@ -142,3 +143,161 @@ def test_attach_not_found(auth_client, db):
         json={"claim_id": 999999, "reason": "Remit keyed to wrong hospital"},
     )
     assert missing_claim.status_code == 404
+
+
+# -- held rows ---------------------------------------------------------------------
+
+
+def _held(db, *, flags: list[str], amount_cents: int = 150000, reference: str = "PMT-HELD") -> int:
+    payment = Payment(
+        claim_id=None,
+        account_id="H02",
+        raw_claim_number="7837256",
+        normalized_claim_number="7837256",
+        payment_date=date(2026, 12, 7),
+        amount_cents=amount_cents,
+        reference_raw=reference,
+        reference_normalized=reference,
+        data_quality_flags=flags,
+        is_unmatched=True,
+    )
+    db.add(payment)
+    db.commit()
+    return payment.id
+
+
+def _attach(auth_client, payment_id: int, claim_id: int, **extra):
+    return auth_client.post(
+        f"/api/payments/{payment_id}/attach",
+        json={"claim_id": claim_id, "reason": "Analyst reviewed remit", **extra},
+    )
+
+
+def _matched_total(auth_client) -> int:
+    return auth_client.get("/api/dashboard/recovery").json()["total_matched_recovered_cents"]
+
+
+def _attach_audits(db) -> list[AuditLog]:
+    return db.scalars(select(AuditLog).where(AuditLog.action == "payment.manual_attach")).all()
+
+
+def test_dashboard_lists_hold_flags_per_item(auth_client, db):
+    _seed(db)
+    _held(db, flags=["NEGATIVE_PAYMENT"], amount_cents=-125000, reference="PMT-NEG")
+    items = {
+        i["reference_normalized"]: i
+        for i in auth_client.get("/api/dashboard/recovery").json()["unmatched_quarantine"]["items"]
+    }
+    assert items["PMT-NEG"]["data_quality_flags"] == ["NEGATIVE_PAYMENT"]
+    assert items[REFERENCE]["data_quality_flags"] == []
+
+
+@pytest.mark.parametrize(
+    ("flag", "amount_cents", "reference"),
+    [
+        ("NEGATIVE_PAYMENT", -125000, "PMT-NEG"),
+        ("ZERO_PAYMENT", 0, "PMT-ZERO"),
+        ("MISSING_PAYMENT_REFERENCE", 40000, ""),
+    ],
+)
+def test_held_row_needs_confirmation(auth_client, db, flag, amount_cents, reference):
+    ids = _seed(db)
+    pid = _held(db, flags=[flag], amount_cents=amount_cents, reference=reference)
+
+    refused = _attach(auth_client, pid, ids["H01"])
+    assert refused.status_code == 422
+    assert "confirm_held" in refused.json()["detail"]
+    db.expire_all()
+    assert db.get(Payment, pid).is_unmatched is True
+    assert _matched_total(auth_client) == 0
+    assert _attach_audits(db) == []
+
+    ok = _attach(auth_client, pid, ids["H01"], confirm_held=True)
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert body["is_unmatched"] is False
+    # The flag still describes the remittance and is kept.
+    assert body["data_quality_flags"] == [flag]
+    assert _matched_total(auth_client) == amount_cents
+
+    audits = _attach_audits(db)
+    assert len(audits) == 1
+    details = audits[0].details
+    assert details["hold_flags"] == [flag]
+    assert details["acknowledged_flags"] == [flag]
+    assert details["cleared_flags"] == []
+    assert details["reason"] == "Analyst reviewed remit"
+
+
+def test_invalid_date_row_requires_real_payment_date(auth_client, db):
+    ids = _seed(db)
+    pid = _held(db, flags=["INVALID_PAYMENT_DATE"], reference="PMT-BADDATE")
+
+    refused = _attach(auth_client, pid, ids["H01"], confirm_held=True)
+    assert refused.status_code == 422
+    assert "payment_date" in refused.json()["detail"]
+    db.expire_all()
+    assert db.get(Payment, pid).is_unmatched is True
+
+    ok = _attach(auth_client, pid, ids["H01"], payment_date="2026-11-20")
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert body["payment_date"] == "2026-11-20"
+    assert body["data_quality_flags"] == []
+
+    db.expire_all()
+    stored = db.get(Payment, pid)
+    assert stored.payment_date == date(2026, 11, 20)
+    assert stored.data_quality_flags == []
+    details = _attach_audits(db)[0].details
+    assert details["cleared_flags"] == ["INVALID_PAYMENT_DATE"]
+    assert details["placeholder_payment_date"] == "2026-12-07"
+    assert details["payment_date"] == "2026-11-20"
+
+    # Cash lands in the real month, not the import-day placeholder month.
+    nov = auth_client.get("/api/dashboard/recovery?month=2026-11").json()
+    assert nov["total_matched_recovered_cents"] == 150000
+
+
+def test_invalid_date_and_negative_needs_both(auth_client, db):
+    ids = _seed(db)
+    pid = _held(
+        db,
+        flags=["INVALID_PAYMENT_DATE", "NEGATIVE_PAYMENT"],
+        amount_cents=-5000,
+        reference="PMT-BOTH",
+    )
+    assert _attach(auth_client, pid, ids["H01"], payment_date="2026-11-20").status_code == 422
+    assert _attach(auth_client, pid, ids["H01"], confirm_held=True).status_code == 422
+    ok = _attach(auth_client, pid, ids["H01"], confirm_held=True, payment_date="2026-11-20")
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["data_quality_flags"] == ["NEGATIVE_PAYMENT"]
+
+
+def test_payment_date_rejected_when_date_was_valid(auth_client, db):
+    ids = _seed(db)
+    resp = _attach(auth_client, ids["payment"], ids["H01"], payment_date="2026-11-20")
+    assert resp.status_code == 422
+    db.expire_all()
+    assert db.get(Payment, ids["payment"]).payment_date == date(2026, 11, 15)
+
+
+def test_reference_conflict_cannot_be_attached(auth_client, db):
+    ids = _seed(db)
+    pid = _held(db, flags=["PAYMENT_REFERENCE_CONFLICT"], reference=REFERENCE)
+    resp = _attach(auth_client, pid, ids["H01"], confirm_held=True)
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert "already imported with different details" in detail
+    assert "re-import" in detail
+    db.expire_all()
+    assert db.get(Payment, pid).is_unmatched is True
+    assert _attach_audits(db) == []
+
+
+def test_unflagged_row_ignores_confirm_held(auth_client, db):
+    ids = _seed(db)
+    resp = _attach(auth_client, ids["payment"], ids["H01"], confirm_held=True)
+    assert resp.status_code == 200, resp.text
+    details = _attach_audits(db)[0].details
+    assert details["hold_flags"] == [] and details["acknowledged_flags"] == []

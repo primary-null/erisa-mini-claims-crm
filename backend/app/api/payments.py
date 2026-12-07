@@ -11,6 +11,7 @@ from app.schemas.payment import PaymentAttachRequest
 from app.services.payment_attach import (
     ALREADY_MATCHED_DETAIL,
     ClaimNotFound,
+    HeldPaymentRejected,
     PaymentAlreadyMatched,
     PaymentNotFound,
     attach_unmatched_payment,
@@ -34,6 +35,8 @@ def attach_payment(
             claim_id=payload.claim_id,
             reason=payload.reason,
             user_id=current_user.id,
+            confirm_held=payload.confirm_held,
+            payment_date=payload.payment_date,
         )
     except PaymentNotFound:
         raise HTTPException(status_code=404, detail="Payment not found") from None
@@ -41,4 +44,6 @@ def attach_payment(
         raise HTTPException(status_code=404, detail="Claim not found") from None
     except PaymentAlreadyMatched:
         raise HTTPException(status_code=422, detail=ALREADY_MATCHED_DETAIL) from None
+    except HeldPaymentRejected as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
     return PaymentOut.model_validate(payment)
