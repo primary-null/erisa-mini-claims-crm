@@ -39,11 +39,9 @@ FastAPI, SQLAlchemy, Alembic, SQLite WAL, integer cents. React, Vite, TypeScript
 
 ## How it was built
 
-Human-directed, with LLMs as implementers — not an unattended codegen dump.
-
 I owned the product rules: cash is remittance, claims are `(hospital, claim number)`, CSV traps stay in the ledger, `Denied - Final` does not reopen without a written reason, and call-note text never goes to a model. I reviewed the desk in the browser and gated what ships. Models drafted and iterated under that direction; they did not get to redefine the invariants.
 
-Work was split by job, not by “ask one chat for the whole repo”:
+Work was split by job:
 
 - **Grok** — architecture, contracts, and review
 - **Claude** — backend (importer, integer-cent ledger, auth, API)
