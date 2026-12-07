@@ -1,9 +1,20 @@
 import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ImportPage } from "./ImportPage";
+
+beforeAll(() => {
+  // jsdom has no modal dialog support.
+  HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) {
+    this.setAttribute("open", "");
+  };
+  HTMLDialogElement.prototype.close ??= function close(this: HTMLDialogElement) {
+    this.removeAttribute("open");
+  };
+});
 
 afterEach(() => {
   cleanup();
@@ -87,5 +98,67 @@ describe("ImportPage quarantine", () => {
       ),
     ).toBeInTheDocument();
     expect(within(bothRow).getByText("$0.00 payment")).toBeInTheDocument();
+  });
+
+  it("dismisses a held payment as a duplicate with a reason", async () => {
+    let dismissed = false;
+    const dismissBodies: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string, options?: RequestInit) => {
+        if (input === "/api/imports/batches") return Response.json([]);
+        if (input === "/api/dashboard/recovery") {
+          const items = dismissed
+            ? []
+            : [
+                item({
+                  id: 5,
+                  reference_normalized: "PMT-DUP",
+                  data_quality_flags: ["PAYMENT_REFERENCE_CONFLICT"],
+                }),
+              ];
+          return Response.json({
+            unmatched_quarantine: {
+              count: items.length,
+              total_amount_cents: dismissed ? 0 : 150000,
+              held_reversal_count: 0,
+              held_reversal_cents: 0,
+              items,
+            },
+          });
+        }
+        if (input === "/api/payments/5/dismiss") {
+          dismissed = true;
+          dismissBodies.push(JSON.parse(String(options?.body)));
+          return Response.json({ id: 5, dismissed_at: "2026-12-07T10:00:00" });
+        }
+        throw new Error(`unexpected request ${input}`);
+      }),
+    );
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <ImportPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const row = (await screen.findByText("PMT-DUP")).closest("tr")!;
+    expect(within(row).getByRole("button", { name: "Attach payment PMT-DUP" })).toBeInTheDocument();
+    await user.click(
+      within(row).getByRole("button", { name: "Dismiss payment PMT-DUP as duplicate" }),
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: /Reason/ }),
+      "Repeats the first PMT-DUP remit",
+    );
+    await user.click(screen.getByRole("button", { name: "Dismiss payment" }));
+
+    await vi.waitFor(() => expect(screen.queryByText("PMT-DUP")).toBeNull());
+    expect(dismissBodies).toEqual([{ reason: "Repeats the first PMT-DUP remit" }]);
+    expect(
+      await screen.findByText("No quarantined unmatched payments right now."),
+    ).toBeInTheDocument();
   });
 });

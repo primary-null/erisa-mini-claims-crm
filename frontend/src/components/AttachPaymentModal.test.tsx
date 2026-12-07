@@ -125,7 +125,7 @@ describe("AttachPaymentModal held payments", () => {
     renderModal(payment(["PAYMENT_REFERENCE_CONFLICT"]));
 
     expect(screen.getByRole("note", { name: "Why this payment is held" })).toHaveTextContent(
-      /re-import/,
+      /dismiss it as a\s+duplicate/,
     );
     await pickClaimAndReason(user);
     expect(screen.getByRole("button", { name: "Attach payment" })).toBeDisabled();

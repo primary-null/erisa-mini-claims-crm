@@ -1,5 +1,6 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import { AttachPaymentModal } from "../components/AttachPaymentModal";
+import { DismissPaymentModal } from "../components/DismissPaymentModal";
 import { CollapseSection } from "../components/CollapseSection";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -76,6 +77,7 @@ export function ImportPage() {
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [result, setResult] = useState<ImportResultResponse | null>(null);
   const [paymentToAttach, setPaymentToAttach] = useState<UnmatchedPayment | null>(null);
+  const [paymentToDismiss, setPaymentToDismiss] = useState<UnmatchedPayment | null>(null);
 
   const batchesQuery = useQuery({
     queryKey: ["import-batches"],
@@ -116,10 +118,11 @@ export function ImportPage() {
 
   const quarantinedPayments = quarantineQuery.data?.unmatched_payments ?? [];
 
-  function handlePaymentAttached(paymentId: string, claimId: number) {
+  function removeFromQuarantine(paymentId: string) {
     const removePayment = (payments: UnmatchedPayment[]) =>
       payments.filter((payment) => payment.id !== paymentId);
     setPaymentToAttach((current) => current?.id === paymentId ? null : current);
+    setPaymentToDismiss((current) => current?.id === paymentId ? null : current);
     setResult((current) => current && {
       ...current,
       unmatched_payments: removePayment(current.unmatched_payments),
@@ -132,6 +135,10 @@ export function ImportPage() {
     );
     // Prefix invalidation includes the live quarantine query.
     void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+  }
+
+  function handlePaymentAttached(paymentId: string, claimId: number) {
+    removeFromQuarantine(paymentId);
     void queryClient.invalidateQueries({ queryKey: ["claims"] });
     void queryClient.invalidateQueries({ queryKey: ["claim", String(claimId)] });
     void queryClient.invalidateQueries({ queryKey: ["import-batches"] });
@@ -646,14 +653,24 @@ export function ImportPage() {
                       )}
                     </td>
                     <td className="py-3 pr-6 pl-3">
-                      <button
-                        type="button"
-                        onClick={() => setPaymentToAttach(pmt)}
-                        aria-label={`Attach payment ${pmt.reference}`}
-                        className="border border-line-strong px-3 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-soft"
-                      >
-                        Attach
-                      </button>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPaymentToAttach(pmt)}
+                          aria-label={`Attach payment ${pmt.reference}`}
+                          className="border border-line-strong px-3 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-soft"
+                        >
+                          Attach
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPaymentToDismiss(pmt)}
+                          aria-label={`Dismiss payment ${pmt.reference} as duplicate`}
+                          className="border border-line-strong px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-muted hover:bg-lift"
+                        >
+                          Dismiss as duplicate
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -668,6 +685,14 @@ export function ImportPage() {
           payment={paymentToAttach}
           onClose={() => setPaymentToAttach(null)}
           onAttached={(claimId) => handlePaymentAttached(paymentToAttach.id, claimId)}
+        />
+      )}
+      {paymentToDismiss && (
+        <DismissPaymentModal
+          key={paymentToDismiss.id}
+          payment={paymentToDismiss}
+          onClose={() => setPaymentToDismiss(null)}
+          onDismissed={() => removeFromQuarantine(paymentToDismiss.id)}
         />
       )}
     </div>

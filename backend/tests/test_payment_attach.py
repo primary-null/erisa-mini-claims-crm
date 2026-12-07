@@ -289,7 +289,9 @@ def test_reference_conflict_cannot_be_attached(auth_client, db):
     assert resp.status_code == 409
     detail = resp.json()["detail"]
     assert "already imported with different details" in detail
-    assert "re-import" in detail
+    # The remedy offered must be one that works: re-importing never clears a conflict.
+    assert "dismiss it as a confirmed duplicate" in detail
+    assert "re-import" not in detail
     db.expire_all()
     assert db.get(Payment, pid).is_unmatched is True
     assert _attach_audits(db) == []

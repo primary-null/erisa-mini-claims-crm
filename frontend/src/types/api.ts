@@ -158,6 +158,22 @@ export interface AttachPaymentPayload {
   payment_date?: string;
 }
 
+export interface DismissPaymentPayload {
+  /** Why this held row is a confirmed duplicate (required). */
+  reason: string;
+  /** Optional id of the payment this row repeats. */
+  duplicate_of_payment_id?: number;
+}
+
+export interface DismissedPayment {
+  id: number;
+  claim_id: null;
+  is_unmatched: true;
+  dismissed_at: string;
+  dismissal_reason: string;
+  duplicate_of_payment_id?: number | null;
+}
+
 export interface AttachedPayment {
   id: number;
   claim_id: number;

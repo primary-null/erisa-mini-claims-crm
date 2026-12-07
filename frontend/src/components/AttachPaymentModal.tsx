@@ -137,7 +137,10 @@ export function AttachPaymentModal({
             <p className="mt-2">
               This reference was already imported with different details
               (hospital, claim, amount, or date), so this row cannot be
-              attached. Correct the payment file and re-import it.
+              attached. If it repeats the first payment, dismiss it as a
+              duplicate. If it is a separate payment, dismiss this row and have
+              the payer re-send it under its own reference. Re-sending the same
+              reference does not clear this hold.
             </p>
           )}
         </div>

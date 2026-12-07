@@ -22,3 +22,19 @@ class PaymentAttachRequest(BaseModel):
         if not stripped:
             raise ValueError("Reason is required.")
         return stripped
+
+
+class PaymentDismissRequest(BaseModel):
+    """Dismiss a quarantined payment as a confirmed duplicate."""
+
+    reason: str = Field(max_length=512)
+    # Optional: the payment this row repeats.
+    duplicate_of_payment_id: int | None = None
+
+    @field_validator("reason")
+    @classmethod
+    def _reason_not_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Reason is required.")
+        return stripped

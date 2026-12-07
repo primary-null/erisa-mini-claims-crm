@@ -93,7 +93,7 @@ def compute_recovery_dashboard(
 
     unmatched_payments = db.scalars(
         select(Payment)
-        .where(Payment.is_unmatched.is_(True))
+        .where(Payment.is_unmatched.is_(True), Payment.dismissed_at.is_(None))
         .order_by(Payment.payment_date.desc(), Payment.id.desc())
     ).all()
     # Headline is the gross amount held: a held -$1,250 reversal adds $1,250, it does not

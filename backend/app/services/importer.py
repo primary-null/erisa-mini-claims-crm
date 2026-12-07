@@ -910,7 +910,10 @@ def _import_payments(
                 conflict_message = (
                     f"Reference {norm_ref} was already imported with a different "
                     f"{', '.join(differs) or 'content'}; this row is held unmatched for review "
-                    "and the first payment is unchanged."
+                    "and the first payment is unchanged. If it repeats the first payment, "
+                    "dismiss it as a confirmed duplicate. If it is a separate payment, dismiss "
+                    "this row and have the payer re-send it under its own reference; "
+                    "re-sending the same reference does not clear this hold."
                 )
 
         claim = None
@@ -1012,7 +1015,8 @@ def _reconcile_unmatched_payments(
     touched_claim_ids: set[int] = set()
     unmatched_payments = db.scalars(
         select(Payment).where(
-            or_(Payment.is_unmatched.is_(True), Payment.claim_id.is_(None))
+            or_(Payment.is_unmatched.is_(True), Payment.claim_id.is_(None)),
+            Payment.dismissed_at.is_(None),
         )
     ).all()
 

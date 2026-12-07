@@ -49,6 +49,10 @@ class PaymentOut(BaseModel):
     is_unmatched: bool
     # Import hold flags still describing the remittance (see payment_attach).
     data_quality_flags: list[str] = []
+    # Set when an analyst dismissed the row as a confirmed duplicate.
+    dismissed_at: datetime | None = None
+    dismissal_reason: str | None = None
+    duplicate_of_payment_id: int | None = None
 
 
 class ClaimStatusHistoryOut(BaseModel):

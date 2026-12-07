@@ -48,6 +48,8 @@ import type {
   UpdateStatusPayload,
   AttachedPayment,
   AttachPaymentPayload,
+  DismissedPayment,
+  DismissPaymentPayload,
   User,
   WorkQueueSummary,
 } from "../types/api";
@@ -827,6 +829,16 @@ export const api = {
   ): Promise<AttachedPayment> {
     return request<AttachedPayment>(
       `/api/payments/${encodeURIComponent(paymentId)}/attach`,
+      { method: "POST", body: JSON.stringify(payload) },
+    );
+  },
+
+  async dismissPayment(
+    paymentId: string,
+    payload: DismissPaymentPayload,
+  ): Promise<DismissedPayment> {
+    return request<DismissedPayment>(
+      `/api/payments/${encodeURIComponent(paymentId)}/dismiss`,
       { method: "POST", body: JSON.stringify(payload) },
     );
   },

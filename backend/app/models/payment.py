@@ -43,6 +43,17 @@ class Payment(Base):
         JSON, nullable=False, default=list, server_default=text("'[]'")
     )
     is_unmatched: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    # Set when an analyst dismisses a quarantined row as a confirmed duplicate. A dismissed
+    # row stays unmatched with no claim, is left out of the quarantine list and totals,
+    # and counts nowhere in cash. It is never re-linked or corrected by a later import.
+    dismissed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    dismissed_by_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    dismissal_reason: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    duplicate_of_payment_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("payments.id", ondelete="SET NULL"), nullable=True
+    )
     import_batch_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("import_batches.id", ondelete="SET NULL"), nullable=True
     )
