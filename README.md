@@ -23,8 +23,8 @@ See [DECISIONS.md](DECISIONS.md) for the sample CSV audit and merge rules, and [
 <img src="docs/screenshots/04-claim-detail.png" alt="Claim detail cash bar on H08/3550469" width="48%" />
 </p>
 <p>
-<img src="docs/screenshots/05-reopen-modal.png" alt="Reopen Denied-Final reason modal" width="48%" />
-<img src="docs/screenshots/07-dashboard-nov-2026.png" alt="Recovery dashboard filtered to Nov 2026" width="48%" />
+<img src="docs/screenshots/05-reopen-modal.png" alt="Reopen Denied-Final reason modal (dark mode)" width="48%" />
+<img src="docs/screenshots/07-dashboard-nov-2026.png" alt="Recovery dashboard filtered to Nov 2026 (dark mode)" width="48%" />
 </p>
 <p>
 <img src="docs/screenshots/06-dashboard-all.png" alt="Recovery dashboard all months" width="48%" />
