@@ -59,6 +59,14 @@ CASH_FLAGS = frozenset(
 APPEAL_WINDOW_DAYS = 180
 SENTINEL_CUTOFF_DATE = date(2000, 1, 1)
 
+# Largest accepted amount: $100 billion. Anything bigger is a garbage cell, and values
+# beyond a signed 64-bit integer cannot even be stored in SQLite.
+MAX_ABS_AMOUNT_CENTS = 10**13
+
+# Plain digits, or US thousands groups of exactly three (``1,234.56``, ``12,345``).
+_PLAIN_AMOUNT = re.compile(r"\d+(\.\d*)?|\.\d+")
+_GROUPED_AMOUNT = re.compile(r"\d{1,3}(,\d{3})+(\.\d*)?")
+
 
 _EXCEL_FLOAT_INTEGER = re.compile(r"^(\d+)\.0+$")
 
@@ -266,7 +274,9 @@ def parse_currency_cents(raw: str) -> int:
 
     Accepts ``$27,118.42``, ``11409.01``, ``USD 1,500``, accounting negatives
     ``($1,000.00)``, and leading or trailing minus signs (``-$50``, ``$-50``,
-    ``50.00-``). Garbage, blanks, and non-finite values raise ValueError.
+    ``50.00-``). Commas are accepted only as US thousands separators in groups of three;
+    ``12,34`` is not a decimal comma and is rejected. Garbage, blanks, non-finite values,
+    and amounts above ``MAX_ABS_AMOUNT_CENTS`` raise ValueError.
     """
     cleaned = " ".join(raw.strip().split())
     if not cleaned:
@@ -283,11 +293,15 @@ def parse_currency_cents(raw: str) -> int:
     if cleaned.startswith("-"):
         negative = not negative
         cleaned = cleaned[1:].strip()
-    cleaned = cleaned.replace("$", "").replace(",", "").replace(" ", "")
+    cleaned = cleaned.replace("$", "").replace(" ", "")
     if cleaned.startswith("-"):
         negative = not negative
         cleaned = cleaned[1:]
-    if not cleaned or not re.fullmatch(r"\d+(\.\d*)?|\.\d+", cleaned):
+    # A comma is only a US thousands separator. ``12,34`` (a decimal comma) or ``1,23,456``
+    # is rejected rather than silently read as a different amount.
+    if _GROUPED_AMOUNT.fullmatch(cleaned):
+        cleaned = cleaned.replace(",", "")
+    elif not _PLAIN_AMOUNT.fullmatch(cleaned):
         raise ValueError(f"Invalid currency amount: {raw!r}")
     try:
         amount = Decimal(cleaned)
@@ -296,20 +310,30 @@ def parse_currency_cents(raw: str) -> int:
     if not amount.is_finite():
         raise ValueError(f"Non-finite currency amount: {raw!r}")
     cents = int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    if cents > MAX_ABS_AMOUNT_CENTS:
+        raise ValueError(f"Currency amount out of range: {raw!r}")
     return -cents if negative else cents
 
 
 def evaluate_denial_received_and_deadline(
     raw_denial_received: str | None,
 ) -> tuple[date | None, date | None, bool]:
-    """Parse denial_received_date; blank, sentinel, or garbage dates keep the claim with a flag."""
+    """Parse denial_received_date; blank, sentinel, or garbage dates keep the claim with a flag.
+
+    A date so late that its appeal deadline is past ``date.max`` (``9999-12-31``) is a
+    garbage cell too: the claim is kept with no deadline and flagged.
+    """
     try:
         parsed = parse_date_flexible(raw_denial_received)
     except ValueError:
         return (None, None, True)
     if parsed is None or parsed < SENTINEL_CUTOFF_DATE:
         return (None, None, True)
-    return (parsed, parsed + timedelta(days=APPEAL_WINDOW_DAYS), False)
+    try:
+        deadline = parsed + timedelta(days=APPEAL_WINDOW_DAYS)
+    except OverflowError:
+        return (None, None, True)
+    return (parsed, deadline, False)
 
 
 def compute_cash_flags(

@@ -397,7 +397,7 @@ def _optional_amount(row: dict[str, str], column: str, rf: _RowFlags) -> int | N
     try:
         return parse_currency_cents(raw)
     except ValueError:
-        rf.flag("INVALID_AMOUNT", f"Unparseable {column} {_cell(raw)}; flagged for review.")
+        rf.flag("INVALID_AMOUNT", f"Unparseable or out-of-range {column} {_cell(raw)}; flagged for review.")
         return None
 
 
@@ -591,13 +591,13 @@ def _import_claims(
             if raw_drd.strip():
                 rf.flag(
                     "MISSING_OR_INVALID_DENIAL_RECEIVED_DATE",
-                    f"Unparseable or sentinel denial_received_date ({_cell(raw_drd)}); "
+                    f"Unparseable, sentinel, or out-of-range denial_received_date ({_cell(raw_drd)}); "
                     "kept the stored value and flagged.",
                 )
         elif invalid_drd:
             rf.flag(
                 "MISSING_OR_INVALID_DENIAL_RECEIVED_DATE",
-                f"Blank or sentinel denial_received_date ({_cell(raw_drd)}); "
+                f"Blank, sentinel, unparseable, or out-of-range denial_received_date ({_cell(raw_drd)}); "
                 "appeal_deadline set to NULL.",
             )
         billed_cents = _optional_amount(row, "billed_amount", rf)
@@ -830,7 +830,7 @@ def _import_payments(
                 code="INVALID_PAYMENT_AMOUNT",
                 entity_key=entity_key,
                 message=(
-                    f"Unparseable payment amount {_cell(row['amount'])}; no cash value can be "
+                    f"Unparseable or out-of-range payment amount {_cell(row['amount'])}; no cash value can be "
                     "recorded, so the row was rejected. Correct and re-send it."
                 ),
             )
