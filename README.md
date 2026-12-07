@@ -36,8 +36,18 @@ Copy `.env.example` (or `backend/.env.example`) to `.env` if customizing setting
 - `LLM_MODEL` (e.g. `llama3.1`)
 - `LLM_API_KEY` (never returned by `/health` or any API endpoint)
 
+### Frontend (second terminal)
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open http://127.0.0.1:5173. Vite proxies `/api` and `/health` to the FastAPI process above. Sign-in uses an HttpOnly `SameSite=Lax` cookie (`credentials: 'include'`); the JWT is never stored in `localStorage`.
+
 ### Frontend / Vite Proxy Note
-If running the Vite frontend (`frontend/`, typically `http://127.0.0.1:5173`), configure Vite's dev proxy to forward `/api` and `/health` to `http://127.0.0.1:8000` (with `credentials: 'include'` enabled so HttpOnly `SameSite=Lax` JWT cookies flow seamlessly).
+If you change ports, keep the proxy (or `VITE_API_BASE_URL`) pointed at the FastAPI host so cookies still flow on the same browser origin.
 
 ## Running Tests
 

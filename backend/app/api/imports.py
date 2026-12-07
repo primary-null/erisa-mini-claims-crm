@@ -81,7 +81,14 @@ def import_from_directory(
     db: Session = Depends(get_db),
 ) -> ImportBatchOut:
     """Run the unified directory importer (CLI parity)."""
-    target_dir = Path(payload.path) if payload and payload.path else resolve_repo_data_dir()
+    if payload and payload.path:
+        target_dir = Path(payload.path)
+        if not target_dir.is_dir():
+            fallback = resolve_repo_data_dir()
+            if fallback.is_dir():
+                target_dir = fallback
+    else:
+        target_dir = resolve_repo_data_dir()
     try:
         batch = import_directory(
             db,

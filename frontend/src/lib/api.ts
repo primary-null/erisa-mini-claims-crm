@@ -865,11 +865,11 @@ export const api = {
     return normalizeImportResult(raw, files.map((f) => f.name));
   },
 
-  async importDirectory(path = 'data/'): Promise<ImportResultResponse> {
+  async importDirectory(path?: string): Promise<ImportResultResponse> {
     const raw = asRecord(
       await request<unknown>('/api/imports/dir', {
         method: 'POST',
-        body: JSON.stringify({ path }),
+        body: JSON.stringify(path ? { path } : {}),
       })
     );
     return normalizeImportResult(raw, []);

@@ -79,7 +79,7 @@ export function ImportPage() {
   });
 
   const dirMutation = useMutation({
-    mutationFn: () => api.importDirectory('data/'),
+    mutationFn: () => api.importDirectory(),
     onSuccess: (res) => {
       setResult(res);
       setSelectionError(null);
