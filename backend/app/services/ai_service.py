@@ -404,6 +404,22 @@ def _parse_json_or_fallback(raw_text: str | None) -> dict:
         return {}
 
 
+def _plain_text_reply(raw_text: str | None) -> str | None:
+    """Return a prose reply as-is when the model ignored the JSON instruction.
+
+    Smaller local models often answer in plain sentences. That text is still checked
+    against the ledger and scrubbed like any other model text. Replies that are JSON
+    but have the wrong shape are not prose and get the deterministic fallback instead.
+    """
+    if raw_text is None or not raw_text.strip():
+        return None
+    try:
+        json.loads(raw_text.strip())
+    except (ValueError, RecursionError):
+        return raw_text.strip()
+    return None
+
+
 def _model_text_list(value: object) -> list[str]:
     if not isinstance(value, list):
         return []
@@ -433,7 +449,7 @@ def generate_claim_ai_summary(
     )
     parsed = _parse_json_or_fallback(raw)
 
-    summary = parsed.get("summary")
+    summary = parsed.get("summary") if parsed else _plain_text_reply(raw)
     bullets = _model_text_list(parsed.get("bullets"))
     next_steps = _model_text_list(parsed.get("next_steps"))
     if not isinstance(summary, str) or not summary.strip() or advisory_conflicts_with_ledger(
@@ -479,7 +495,7 @@ def generate_dashboard_ai_narrative(
     )
     parsed = _parse_json_or_fallback(raw)
 
-    narrative = parsed.get("narrative")
+    narrative = parsed.get("narrative") if parsed else _plain_text_reply(raw)
     highlights = _model_text_list(parsed.get("highlights"))
     if not isinstance(narrative, str) or not narrative.strip() or advisory_conflicts_with_dashboard(
         [narrative, *highlights], dashboard

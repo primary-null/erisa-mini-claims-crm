@@ -196,7 +196,6 @@ def test_chat_timeout_returns_503_without_probes(auth_client, local_settings, mo
         ),
         ({"summary": 42, "narrative": None}, None, None, None),
         ({}, None, None, None),
-        ("plain text", None, None, None),
         (None, None, None, None),
     ],
 )
@@ -458,3 +457,38 @@ def test_inconclusive_ollama_probe_is_retried_but_a_definite_answer_is_kept():
     finally:
         client.close()
         local_runtime.clear_runtime_cache()
+
+
+def test_plain_prose_reply_is_used_with_display_names_restored(
+    auth_client, db, local_settings, h04_claim_id, monkeypatch
+):
+    claim = db.get(Claim, h04_claim_id)
+    hospital_name = claim.account.hospital_name
+
+    def handler(request):
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "Hospital 1 is waiting on clinical review."}}]}
+        )
+
+    _patch_httpx(monkeypatch, handler)
+    claim_resp = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
+    dash_resp = auth_client.post("/api/dashboard/ai-narrative", json={"month": "2026-11"})
+    assert claim_resp.status_code == dash_resp.status_code == 200
+    assert claim_resp.json()["summary"] == f"{hospital_name} is waiting on clinical review."
+    assert claim_resp.json()["bullets"] == [] and claim_resp.json()["next_steps"] == []
+    # Dashboard aliases are positional, so only check the prose came through.
+    assert dash_resp.json()["narrative"].endswith("is waiting on clinical review.")
+
+
+def test_prose_reply_with_an_invented_amount_still_falls_back(
+    auth_client, local_settings, h04_claim_id, monkeypatch
+):
+    def handler(request):
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "Paid $9,999,999.00 last week."}}]}
+        )
+
+    _patch_httpx(monkeypatch, handler)
+    claim_resp = auth_client.post(f"/api/claims/{h04_claim_id}/ai-summary")
+    assert claim_resp.status_code == 200
+    assert claim_resp.json()["summary"].startswith("Workflow status is In Review")
