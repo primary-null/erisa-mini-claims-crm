@@ -263,7 +263,7 @@ def test_api_imports_auth_validation_and_size_limit(client, auth_client, test_se
 
     missing = auth_client.post("/api/imports")
     assert missing.status_code == 422
-    assert missing.json() == {"detail": "At least one CSV file is required"}
+    assert missing.json()["detail"][0]["loc"] == ["body", "files"]
 
     duplicate = auth_client.post("/api/imports", files=[*files, files[0]])
     assert duplicate.status_code == 422

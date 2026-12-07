@@ -4,8 +4,6 @@ import logging
 import traceback
 
 from fastapi import FastAPI, Request
-from fastapi.exception_handlers import request_validation_exception_handler
-from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.middleware.exceptions import ExceptionMiddleware
@@ -18,7 +16,7 @@ from app.api.claims import router as claims_router
 from app.api.comms import router as comms_router
 from app.api.dashboard import router as dashboard_router
 from app.api.health import router as health_router
-from app.api.imports import router as imports_router, upload_csv_import
+from app.api.imports import router as imports_router
 from app.api.local import router as local_router
 from app.api.payments import router as payments_router
 from app.core.config import check_jwt_secret, get_settings
@@ -79,15 +77,6 @@ async def _service_error(
     return JSONResponse(status_code=status_code, content={"detail": detail})
 
 
-async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-    if request.scope.get("endpoint") is upload_csv_import and any(
-        error["type"] == "missing" and error["loc"] == ("body", "files")
-        for error in exc.errors()
-    ):
-        return JSONResponse(status_code=422, content={"detail": "At least one CSV file is required"})
-    return await request_validation_exception_handler(request, exc)
-
-
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
     settings = get_settings()
@@ -103,7 +92,6 @@ def create_app() -> FastAPI:
         LlmAllocError, ModelSelectionError,
     ):
         app.add_exception_handler(error, _service_error)
-    app.add_exception_handler(RequestValidationError, _validation_error)
     # Handle unexpected errors inside CORS and the request ID context.
     app.add_middleware(ExceptionMiddleware, handlers={Exception: _unexpected_error})
     app.add_middleware(
