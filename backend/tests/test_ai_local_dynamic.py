@@ -380,6 +380,9 @@ def test_hanging_tags_times_out_without_blocking_chat(local_settings, monkeypatc
 
         def do_POST(self):
             calls.append(self.path)
+            # Drain the body first: on Windows, replying with unread request bytes
+            # can reset the socket and surface as a spurious connection error.
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             if self.path == "/v1/chat/completions":
                 self.send_json({"choices": [{"message": {"content": "generated"}}]})
             else:
