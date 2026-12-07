@@ -32,6 +32,10 @@ See [DECISIONS.md](DECISIONS.md) for the sample CSV audit and merge rules, and [
 <img src="docs/screenshots/06-dashboard-all.png" alt="Recovery dashboard all months" width="48%" />
 <img src="docs/screenshots/08-import-unmatched.png" alt="Unmatched remittance PMT-243142 on Import" width="48%" />
 </p>
+<p>
+<img src="docs/screenshots/12-guided-tour.png" alt="Guided tour spotlighting the queue summary" width="48%" />
+<img src="docs/screenshots/13-help-tip.png" alt="Help tip on the Work Queue with the live claim count" width="48%" />
+</p>
 
 More captures (command palette, dark Work Today): [docs/screenshots](docs/screenshots/). Test counts: [docs/evidence](docs/evidence/SUMMARY.md).
 

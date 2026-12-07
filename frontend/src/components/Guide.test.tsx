@@ -201,4 +201,18 @@ describe("guided tour", () => {
       expect(patches.at(-1)).toEqual({ guide: { tour: "skipped", seen: ["work-queue"] } }),
     );
   });
+
+  it("keeps a finished tour on record when a replay is left early", async () => {
+    const patches = installUser({ tour: "done", seen: ["work-queue"] });
+    renderDesk();
+    fireEvent.click(await screen.findByRole("button", { name: "Help" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Replay the tour" }));
+    await screen.findByTestId("guide-tour");
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    await waitFor(() =>
+      expect(patches.at(-1)).toEqual({ guide: { tour: "done", seen: ["work-queue"] } }),
+    );
+  });
 });

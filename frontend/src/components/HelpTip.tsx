@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { HelpCircle, X } from "lucide-react";
 import { useGuide } from "../context/GuideContext";
@@ -32,6 +32,11 @@ export function HelpTip({
   const open = guide?.openTip === instanceId;
   const firstVisit = open && guide?.autoTipInstance === instanceId;
   const claimAutoTip = guide?.claimAutoTip;
+  const [otherTips, setOtherTips] = useState(0);
+
+  useLayoutEffect(() => {
+    if (firstVisit) setOtherTips(Math.max(0, document.querySelectorAll(".help-tip").length - 1));
+  }, [firstVisit]);
 
   useEffect(() => {
     claimAutoTip?.(topic, instanceId);
@@ -144,8 +149,14 @@ export function HelpTip({
             {firstVisit && (
               <div className="mt-3 flex items-center justify-between gap-3 border-t border-line pt-2.5">
                 <p className="text-xs text-muted">
-                  Other <span aria-hidden="true">?</span>
-                  <span className="sr-only">help</span> icons on this page explain the rest.
+                  {otherTips > 0 ? (
+                    <>
+                      Other <span aria-hidden="true">?</span>
+                      <span className="sr-only">help</span> icons on this page explain the rest.
+                    </>
+                  ) : (
+                    "The Help menu has the tour and more tips."
+                  )}
                 </p>
                 <button
                   type="button"

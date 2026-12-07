@@ -133,7 +133,9 @@ export function GuideProvider({ children }: { children: ReactNode }) {
         window.dispatchEvent(new Event("erisa-desk-prefs"));
       }
       const current = guideRef.current ?? { tour: "unseen", seen: [] };
-      save(markSeen({ ...current, tour: completed ? "done" : "skipped" }, visited));
+      // Leaving a replay early keeps an earlier full run on record.
+      const tour = completed || current.tour === "done" ? "done" : "skipped";
+      save(markSeen({ ...current, tour }, visited));
     },
     [save],
   );

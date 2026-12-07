@@ -11,6 +11,8 @@ Live Vite captures at 1920×1080 of the seeded sample database (`k.nguyen@erisar
 | `05-reopen-modal.png` | Reopen `Denied - Final` on `H07/437517A` (not submitted), dark theme |
 | `06-dashboard-all.png` | All-months recovery, Quarantined KPI |
 | `07-dashboard-nov-2026.png` | Month filter **Nov 2026**, dark theme |
-| `08-import-unmatched.png` | First import of `data/` into an empty database: batch counts, 1 quarantined payment, and the orphan `PMT-243142` issue row |
+| `08-import-unmatched.png` | First import of `data/` into an empty database: batch counts, 1 quarantined payment, and the orphan `PMT-243142` row (Attach / Dismiss not used) |
 | `10-command-palette.png` | `Ctrl/Cmd+K` |
 | `11-work-today-dark.png` | Work Today, dark theme |
+| `12-guided-tour.png` | Guided tour, step 3 of 13, spotlighting the queue summary |
+| `13-help-tip.png` | Work Queue `?` tip with the live Work Today count |
