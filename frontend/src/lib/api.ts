@@ -1,4 +1,9 @@
-import { computeDaysUntil, formatMonthLabel, humanizeFlagCode } from "./format";
+import {
+  computeDaysUntil,
+  formatMonthLabel,
+  heldPaymentReason,
+  humanizeFlagCode,
+} from "./format";
 import type {
   AccountOption,
   ActivityItem,
@@ -975,6 +980,7 @@ export const api = {
       quarantineRec.items ?? raw.unmatched_payments,
     ).map((entry, idx) => {
       const r = asRecord(entry);
+      const holdFlags = asArray(r.data_quality_flags).map((f) => asString(f)).filter(Boolean);
       return {
         id: asString(r.id ?? r.reference_normalized, `unmatched-${idx}`),
         account_id: asString(r.account_id, "—"),
@@ -988,10 +994,8 @@ export const api = {
           r.reference_normalized ?? r.reference_raw ?? r.reference,
           "—",
         ),
-        reason: asString(
-          r.reason ?? r.error,
-          "No matching claim found for hospital + normalized claim number",
-        ),
+        reason: asNullableString(r.reason ?? r.error) ?? heldPaymentReason(holdFlags),
+        hold_flags: holdFlags,
       };
     });
 
@@ -1070,8 +1074,10 @@ export const api = {
         ),
         unmatched_payments_cents: asNumber(
           quarantineRec.total_amount_cents ?? kpisRec.unmatched_payments_cents,
-          unmatchedItems.reduce((sum, p) => sum + p.amount_cents, 0),
+          unmatchedItems.reduce((sum, p) => sum + Math.abs(p.amount_cents), 0),
         ),
+        held_reversal_count: asNumber(quarantineRec.held_reversal_count, 0),
+        held_reversal_cents: asNumber(quarantineRec.held_reversal_cents, 0),
       },
       over_time: overTime,
       by_hospital: byHospital,
@@ -1273,6 +1279,7 @@ function normalizeImportResult(
   const unmatchedPayments: UnmatchedPayment[] = rawUnmatched.map(
     (item, idx) => {
       const r = asRecord(item);
+      const holdFlags = asArray(r.data_quality_flags).map((f) => asString(f)).filter(Boolean);
       return {
         id: asString(
           r.id ?? r.reference_normalized ?? r.reference,
@@ -1289,10 +1296,10 @@ function normalizeImportResult(
           r.reference_normalized ?? r.reference_raw ?? r.reference,
           "—",
         ),
-        reason: asString(
-          r.reason ?? r.error ?? r.quarantine_reason,
-          "No matching claim found for hospital + claim number",
-        ),
+        reason:
+          asNullableString(r.reason ?? r.error ?? r.quarantine_reason) ??
+          heldPaymentReason(holdFlags),
+        hold_flags: holdFlags,
       };
     },
   );

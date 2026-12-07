@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { humanizeFlagCode, formatUsd, formatAiUnavailableMessage } from "./format";
+import {
+  formatAiUnavailableMessage,
+  formatUsd,
+  heldPaymentReason,
+  humanizeFlagCode,
+  quarantineDetail,
+  quarantineHint,
+} from "./format";
 
 describe("humanizeFlagCode", () => {
   it("maps known data quality flag codes to human-readable labels", () => {
@@ -41,5 +48,32 @@ describe("formatUsd", () => {
   it("formats cents as USD currency strings", () => {
     expect(formatUsd(0)).toBe("$0.00");
     expect(formatUsd(10478269)).toBe("$104,782.69");
+  });
+});
+
+describe("held payment text", () => {
+  it("uses the no-matching-claim reason only without hold flags", () => {
+    expect(heldPaymentReason([])).toBe(
+      "No matching claim found for hospital + normalized claim number",
+    );
+    expect(heldPaymentReason(["NEGATIVE_PAYMENT", "INVALID_PAYMENT_DATE"])).toBe(
+      "Negative amount (reversal or recoupment); Payment date unreadable (import date shown as placeholder)",
+    );
+  });
+
+  it("mentions held reversals in the quarantine KPI only when present", () => {
+    const base = {
+      unmatched_payments_count: 2,
+      unmatched_payments_cents: 275000,
+      held_reversal_count: 0,
+      held_reversal_cents: 0,
+    };
+    expect(quarantineHint(base)).toBe("2 unmatched held");
+    expect(quarantineDetail(base)).toBe("$2,750.00 held across 2 unmatched payments.");
+
+    const withReversal = { ...base, held_reversal_count: 1, held_reversal_cents: 125000 };
+    expect(quarantineHint(withReversal)).toBe("2 unmatched held · incl. 1 reversal");
+    expect(quarantineDetail(withReversal)).toContain("Includes 1 reversal totaling $1,250.00");
+    expect(quarantineDetail(withReversal)).not.toContain("$-");
   });
 });

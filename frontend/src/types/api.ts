@@ -152,6 +152,10 @@ export interface ClaimsListResponse {
 export interface AttachPaymentPayload {
   claim_id: number;
   reason: string;
+  /** Required for a row held as a reversal, a $0.00 payment, or a blank reference. */
+  confirm_held?: boolean;
+  /** Real payment date (YYYY-MM-DD); required for a row held for an unreadable date. */
+  payment_date?: string;
 }
 
 export interface AttachedPayment {
@@ -165,6 +169,7 @@ export interface AttachedPayment {
   reference_raw: string;
   reference_normalized: string;
   is_unmatched: false;
+  data_quality_flags?: string[];
 }
 
 export interface PaymentRecord {
@@ -325,7 +330,11 @@ export interface DashboardRecoveryResponse {
     paid_claims_count: number;
     critical_claims_count: number;
     unmatched_payments_count: number;
+    /** Gross amount held: absolute values, so a reversal never lowers it. */
     unmatched_payments_cents: number;
+    held_reversal_count: number;
+    /** Held reversals as a positive magnitude. */
+    held_reversal_cents: number;
   };
   over_time: RecoveryTimePoint[];
   by_hospital: HospitalRecoveryPoint[];
@@ -350,6 +359,8 @@ export interface UnmatchedPayment {
   amount_cents: number;
   reference: string;
   reason: string;
+  /** Import hold flags (e.g. NEGATIVE_PAYMENT). Empty: waiting only for a matching claim. */
+  hold_flags: string[];
 }
 
 export interface ImportEntityCounts {

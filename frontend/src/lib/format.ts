@@ -159,7 +159,59 @@ const FLAG_LABELS: Record<
     severity: "warning",
   },
   status_mismatch: { label: "Status / payment mismatch", severity: "warning" },
+  negative_payment: {
+    label: "Negative amount (reversal or recoupment)",
+    severity: "warning",
+  },
+  zero_payment: { label: "$0.00 payment", severity: "warning" },
+  invalid_payment_date: {
+    label: "Payment date unreadable (import date shown as placeholder)",
+    severity: "warning",
+  },
+  missing_payment_reference: {
+    label: "No payment reference",
+    severity: "warning",
+  },
+  payment_reference_conflict: {
+    label: "Reference already imported with different details",
+    severity: "error",
+  },
 };
+
+export const NO_MATCHING_CLAIM_REASON =
+  "No matching claim found for hospital + normalized claim number";
+
+interface QuarantineKpis {
+  unmatched_payments_count: number;
+  unmatched_payments_cents: number;
+  held_reversal_count: number;
+  held_reversal_cents: number;
+}
+
+function reversalPhrase(count: number): string {
+  return `${count} reversal${count === 1 ? "" : "s"}`;
+}
+
+/** Short KPI subtitle for the Quarantined card; mentions held reversals when any exist. */
+export function quarantineHint(kpis: QuarantineKpis): string {
+  const base = `${kpis.unmatched_payments_count} unmatched held`;
+  return kpis.held_reversal_count > 0
+    ? `${base} · incl. ${reversalPhrase(kpis.held_reversal_count)}`
+    : base;
+}
+
+/** Longer KPI detail; the headline is the gross amount held, reversals counted as positive. */
+export function quarantineDetail(kpis: QuarantineKpis): string {
+  const base = `${formatUsd(kpis.unmatched_payments_cents)} held across ${kpis.unmatched_payments_count} unmatched payments.`;
+  if (kpis.held_reversal_count === 0) return base;
+  return `${base} Includes ${reversalPhrase(kpis.held_reversal_count)} totaling ${formatUsd(kpis.held_reversal_cents)}, counted as positive amounts so a reversal never lowers the total.`;
+}
+
+/** Why a quarantined payment is held: its hold flags, or no matching claim. */
+export function heldPaymentReason(flags: readonly string[]): string {
+  if (flags.length === 0) return NO_MATCHING_CLAIM_REASON;
+  return flags.map((flag) => humanizeFlagCode(flag).label).join("; ");
+}
 
 export function humanizeFlagCode(code: string): DataQualityFlag {
   const normalized = code

@@ -33,6 +33,8 @@ import {
   formatMonthLabel,
   formatUsd,
   formatUsdCompact,
+  quarantineDetail,
+  quarantineHint,
 } from "../lib/format";
 import type { AiNarrativeResponse } from "../types/api";
 
@@ -276,9 +278,9 @@ export function DashboardPage() {
                   onClick: () => void navigate("/import"),
                   value: kpis ? formatUsd(kpis.unmatched_payments_cents) : "—",
                   hint: kpis
-                    ? `${kpis.unmatched_payments_count} unmatched held`
+                    ? quarantineHint(kpis)
                     : "Excluded from verified paid",
-                  detail: kpis && `${formatUsd(kpis.unmatched_payments_cents)} held across ${kpis.unmatched_payments_count} unmatched payments.`,
+                  detail: kpis && quarantineDetail(kpis),
                   tone:
                     kpis && kpis.unmatched_payments_count > 0 ? "warn" : "default",
                 },

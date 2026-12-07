@@ -17,7 +17,12 @@ import {
   X,
 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
-import { formatDate, formatDateTime, formatUsd } from "../lib/format";
+import {
+  formatDate,
+  formatDateTime,
+  formatUsd,
+  heldPaymentReason,
+} from "../lib/format";
 import type {
   DashboardRecoveryResponse,
   ImportEntityCounts,
@@ -630,7 +635,15 @@ export function ImportPage() {
                       {formatUsd(pmt.amount_cents)}
                     </td>
                     <td className="py-3 pr-6 pl-3 text-xs text-muted">
-                      {pmt.reason}
+                      {pmt.hold_flags.length > 1 ? (
+                        <ul className="list-disc space-y-0.5 pl-4">
+                          {pmt.hold_flags.map((flag) => (
+                            <li key={flag}>{heldPaymentReason([flag])}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        pmt.reason
+                      )}
                     </td>
                     <td className="py-3 pr-6 pl-3">
                       <button
