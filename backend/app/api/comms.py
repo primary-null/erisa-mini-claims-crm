@@ -436,9 +436,7 @@ async def twilio_webhook(
         .where(
             CommsEvent.direction == "out",
             CommsEvent.channel == "sms",
-            CommsEvent.provider == "twilio",
             CommsEvent.e164_to == from_e164,
-            CommsEvent.e164_from == to_e164,
             CommsEvent.status.in_(("sent", "delivered")),
             CommsEvent.created_at >= utc_now() - INBOUND_SMS_LOOKBACK,
         )

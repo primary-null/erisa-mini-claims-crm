@@ -514,7 +514,7 @@ def test_inbound_sms_matches_only_one_recent_sent_claim(
         CommsEvent(
             claim_id=second_claim if other_claim else claim_id,
             channel=channel, direction="out", status=status,
-            e164_from=from_number, e164_to=PAYER, provider="twilio",
+            e164_from=DESK, e164_to=PAYER, provider="twilio",
             created_at=now - timedelta(days=age_days),
         ),
     ])
