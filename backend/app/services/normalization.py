@@ -2,9 +2,22 @@
 
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import hashlib
+import re
 
 VALID_CLAIM_STATUSES = frozenset({"New", "In Review", "Appealed", "Paid", "Denied - Final"})
 VALID_ACTIVITY_TYPES = frozenset({"Call", "Email", "Chat", "Note"})
+
+# Hyphen, non-breaking hyphen, figure dash, en dash, em dash, horizontal bar, minus sign.
+_DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
+_ENUM_SEPARATORS = re.compile(f"[\\s_{re.escape(_DASHES)}]+")
+
+# Documented synonyms (DECISIONS.md 1.12). Keys are enum_key() output.
+ACTIVITY_TYPE_SYNONYMS = {
+    "phone": "Call",
+    "phone call": "Call",
+    "e mail": "Email",
+}
 
 STRUCTURAL_FLAGS = frozenset(
     {
@@ -13,6 +26,24 @@ STRUCTURAL_FLAGS = frozenset(
         "MISSING_PAYER",
         "EXPECTED_EXCEEDS_BILLED",
         "INVALID_AMOUNT",
+        "INVALID_DATE_OF_SERVICE",
+        "INVALID_DENIAL_DATE",
+        "INVALID_NEXT_FOLLOW_UP",
+        "INVALID_CREATED_AT",
+        "INVALID_CLAIM_STATUS",
+        "UNKNOWN_ACCOUNT",
+    }
+)
+
+# Flags that hold an imported payment out of verified cash and out of automatic
+# reconciliation. Only an analyst attach (with a written reason) can match it.
+PAYMENT_HOLD_FLAGS = frozenset(
+    {
+        "INVALID_PAYMENT_DATE",
+        "MISSING_PAYMENT_REFERENCE",
+        "NEGATIVE_PAYMENT",
+        "ZERO_PAYMENT",
+        "PAYMENT_REFERENCE_CONFLICT",
     }
 )
 
@@ -29,12 +60,52 @@ APPEAL_WINDOW_DAYS = 180
 SENTINEL_CUTOFF_DATE = date(2000, 1, 1)
 
 
+_EXCEL_FLOAT_INTEGER = re.compile(r"^(\d+)\.0+$")
+
+
 def normalize_claim_number(raw: str) -> str:
-    """Normalize claim numbers: strip/upper, and strip leading zeros if purely digits."""
+    """Normalize claim numbers: strip/upper, and strip leading zeros if purely digits.
+
+    Excel-style float renderings of integers (``1007.0``) collapse to ``1007``.
+    """
     cleaned = raw.strip().upper()
+    excel = _EXCEL_FLOAT_INTEGER.match(cleaned)
+    if excel:
+        cleaned = excel.group(1)
     if cleaned.isdigit():
         return cleaned.lstrip("0") or "0"
     return cleaned
+
+
+def normalize_account_id(raw: str | None) -> str:
+    """Canonical hospital account id: trimmed and upper-cased (`` h09 `` -> ``H09``)."""
+    if raw is None:
+        return ""
+    return " ".join(str(raw).split()).upper()
+
+
+def enum_key(raw: str | None) -> str:
+    """Comparison key for enum-like cells: case, whitespace, underscore and dash insensitive."""
+    if raw is None:
+        return ""
+    return _ENUM_SEPARATORS.sub(" ", str(raw)).strip().casefold()
+
+
+_CLAIM_STATUS_BY_KEY = {enum_key(s): s for s in VALID_CLAIM_STATUSES}
+_ACTIVITY_TYPE_BY_KEY = {
+    **{enum_key(t): t for t in VALID_ACTIVITY_TYPES},
+    **ACTIVITY_TYPE_SYNONYMS,
+}
+
+
+def canonical_claim_status(raw: str | None) -> str | None:
+    """Map ``in review`` / ``APPEALED`` / ``Denied \u2013 Final`` to the canonical status, else None."""
+    return _CLAIM_STATUS_BY_KEY.get(enum_key(raw))
+
+
+def canonical_activity_type(raw: str | None) -> str | None:
+    """Map ``call`` / `` EMAIL `` / ``Phone`` to the canonical activity type, else None."""
+    return _ACTIVITY_TYPE_BY_KEY.get(enum_key(raw))
 
 
 def usable_normalized_claim_number(raw: str | None) -> str | None:
@@ -52,6 +123,41 @@ def normalize_payment_reference(raw: str) -> str:
     return raw.strip().upper()
 
 
+def payment_source_key(
+    *,
+    reference_normalized: str,
+    account_id: str,
+    normalized_claim_number: str,
+    amount_cents: int,
+    date_key: str,
+    occurrence: int = 0,
+) -> str:
+    """Import identity for a remittance row.
+
+    ``<reference>|<hash of account, claim, amount, date>``: an identical re-sent row
+    yields the same key (duplicate), while a same-reference row with different content
+    yields a new key (conflict). Blank references fall back to the content hash plus the
+    row's occurrence index within its file, so re-importing the same file is idempotent.
+    """
+    content = "|".join(
+        [normalize_account_id(account_id), normalized_claim_number or "", str(amount_cents), date_key]
+    )
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+    if reference_normalized:
+        return f"{reference_normalized}|{digest}"
+    return f"NOREF|{digest}|{occurrence}"
+
+
+_PAYER_SMALL_WORDS = frozenset({"of", "and", "the", "for", "de", "la", "y", "&"})
+
+
+def _payer_title_case(collapsed: str) -> str:
+    words = collapsed.title().split(" ")
+    return " ".join(
+        w.lower() if i > 0 and w.lower() in _PAYER_SMALL_WORDS else w for i, w in enumerate(words)
+    )
+
+
 def normalize_payer(raw: str) -> tuple[str, str, bool]:
     """Return (display_name, normalized_key, is_unknown) for a raw payer string."""
     collapsed = " ".join(raw.strip().split())
@@ -59,25 +165,62 @@ def normalize_payer(raw: str) -> tuple[str, str, bool]:
         return ("Unknown Payer", "UNKNOWN_PAYER", True)
 
     normalized_key = collapsed.upper()
-    if collapsed.isupper() or collapsed.islower():
-        display_name = collapsed.title()
+    words = [w for w in collapsed.split(" ") if w[:1].isalpha()]
+    oddly_cased = any(
+        w[0].islower() and w.lower() not in _PAYER_SMALL_WORDS for w in words
+    )
+    if collapsed.isupper() or collapsed.islower() or oddly_cased:
+        display_name = _payer_title_case(collapsed)
     else:
         display_name = collapsed
     return (display_name, normalized_key, False)
 
 
+# US-centric: slash and dash dates with the year last are month-first.
+_DATE_FORMATS = (
+    "%Y-%m-%d",
+    "%m/%d/%Y",
+    "%m/%d/%y",
+    "%Y/%m/%d",
+    "%m-%d-%Y",
+    "%m.%d.%Y",
+    "%b %d %Y",
+    "%B %d %Y",
+    "%d %b %Y",
+    "%d %B %Y",
+    "%d-%b-%Y",
+    "%d-%b-%y",
+    "%b-%d-%Y",
+    "%Y%m%d",
+)
+_TIME_SUFFIX = re.compile(r"[T ]\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?\s*([AaPp][Mm])?\s*(Z|[+-]\d{2}:?\d{2})?$")
+
+
 def parse_date_flexible(raw: str | None) -> date | None:
-    """Parse YYYY-MM-DD or MM/DD/YYYY dates, returning None for blanks."""
+    """Parse common hospital-export date formats, returning None for blanks.
+
+    Accepts ISO (``2026-12-02``, with or without a time part), US slash dates
+    (``12/02/2026``, ``12/2/26``), and month names (``Dec 2, 2026``,
+    ``02-Dec-2026``). Impossible dates such as ``2026-02-30`` raise ValueError.
+    """
     if raw is None:
         return None
-    cleaned = raw.strip()
+    cleaned = " ".join(raw.strip().split())
     if not cleaned:
         return None
-    for fmt in ("%Y-%m-%d", "%m/%d/%Y"):
-        try:
-            return datetime.strptime(cleaned, fmt).date()
-        except ValueError:
-            continue
+    candidates = [cleaned]
+    without_time = _TIME_SUFFIX.sub("", cleaned).strip()
+    if without_time and without_time != cleaned:
+        candidates.append(without_time)
+    for candidate in candidates:
+        compact = candidate.replace(",", " ")
+        compact = " ".join(compact.split())
+        for text in dict.fromkeys((candidate, compact)):
+            for fmt in _DATE_FORMATS:
+                try:
+                    return datetime.strptime(text, fmt).date()
+                except ValueError:
+                    continue
     raise ValueError(f"Unrecognized date format: {raw!r}")
 
 
@@ -103,28 +246,57 @@ def parse_datetime_flexible(raw: str) -> datetime:
         "%Y-%m-%dT%H:%M",
         "%Y-%m-%d %H:%M:%S",
         "%Y-%m-%d %H:%M",
-        "%Y-%m-%d",
-        "%m/%d/%Y",
+        "%m/%d/%Y %H:%M:%S",
+        "%m/%d/%Y %H:%M",
+        "%m/%d/%Y %I:%M %p",
+        "%m/%d/%y %H:%M",
     ):
         try:
             return datetime.strptime(cleaned, fmt)
         except ValueError:
             continue
-    raise ValueError(f"Unrecognized datetime format: {raw!r}")
+    parsed_date = parse_date_flexible(cleaned)
+    if parsed_date is None:
+        raise ValueError("Empty timestamp")
+    return datetime(parsed_date.year, parsed_date.month, parsed_date.day)
 
 
 def parse_currency_cents(raw: str) -> int:
-    """Parse USD string like '$27,118.42' or '11409.01' into exact integer cents."""
-    cleaned = raw.strip().replace("$", "").replace(",", "").strip()
+    """Parse USD strings into exact integer cents.
+
+    Accepts ``$27,118.42``, ``11409.01``, ``USD 1,500``, accounting negatives
+    ``($1,000.00)``, and leading or trailing minus signs (``-$50``, ``$-50``,
+    ``50.00-``). Garbage, blanks, and non-finite values raise ValueError.
+    """
+    cleaned = " ".join(raw.strip().split())
     if not cleaned:
         raise ValueError("Empty currency amount")
+    negative = False
+    if cleaned.startswith("(") and cleaned.endswith(")"):
+        negative = True
+        cleaned = cleaned[1:-1].strip()
+    cleaned = re.sub(r"(?i)^usd\s*|\s*usd$", "", cleaned)
+    cleaned = cleaned.replace("\u2212", "-")
+    if cleaned.endswith("-"):
+        negative = not negative
+        cleaned = cleaned[:-1].strip()
+    if cleaned.startswith("-"):
+        negative = not negative
+        cleaned = cleaned[1:].strip()
+    cleaned = cleaned.replace("$", "").replace(",", "").replace(" ", "")
+    if cleaned.startswith("-"):
+        negative = not negative
+        cleaned = cleaned[1:]
+    if not cleaned or not re.fullmatch(r"\d+(\.\d*)?|\.\d+", cleaned):
+        raise ValueError(f"Invalid currency amount: {raw!r}")
     try:
         amount = Decimal(cleaned)
     except InvalidOperation as exc:
         raise ValueError(f"Invalid currency amount: {raw!r}") from exc
     if not amount.is_finite():
         raise ValueError(f"Non-finite currency amount: {raw!r}")
-    return int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    cents = int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    return -cents if negative else cents
 
 
 def evaluate_denial_received_and_deadline(
