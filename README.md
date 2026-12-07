@@ -35,7 +35,7 @@ More captures (command palette, dark Work Today): [docs/screenshots](docs/screen
 
 ## Stack
 
-FastAPI, SQLAlchemy, Alembic, SQLite WAL, integer cents. React, Vite, TypeScript, TanStack Query. pytest and Vitest. Optional Ollama through its OpenAI-compatible API (`LLM_TIMEOUT_SECONDS=120`). Cookie session, not `localStorage` tokens.
+FastAPI, SQLAlchemy, Alembic, SQLite WAL, integer cents. React, Vite, TypeScript, TanStack Query. pytest and Vitest. Optional AI through any OpenAI-compatible Chat Completions server (`LLM_TIMEOUT_SECONDS=120`). Cookie session, not `localStorage` tokens.
 
 ## Beyond the brief
 
@@ -57,7 +57,7 @@ Work was split by job:
 - **GPT** — analyst desk (queue, claim workspace, keyboard)
 - **Gemini** (via Antigravity) — tightly scoped tasks from written briefs
 
-The desk also **uses** AI: any OpenAI-compatible Chat Completions server (Ollama locally by default) for read-only claim and dashboard briefs. Prompts are allowlisted ledger facts. Identifiers, exact calendar dates, and activity notes stay on the machine.
+The desk also **uses** AI: any OpenAI-compatible Chat Completions server (for example, a local Ollama or LM Studio server) for read-only claim and dashboard briefs. Prompts are allowlisted ledger facts. Identifiers, exact calendar dates, and activity notes stay on the machine.
 
 ## Quickstart (Backend from Empty DB)
 
