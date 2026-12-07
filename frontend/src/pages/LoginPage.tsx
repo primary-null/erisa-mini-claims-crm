@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
-import { AlertCircle, Loader2, Lock, Mail, Stamp, UserRound } from "lucide-react";
+import { AlertCircle, Loader2, Lock, Mail, Stamp } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../lib/api";
 import { ThemeToggle } from "../components/ThemeToggle";
@@ -8,21 +8,18 @@ import { destinationAfterAuth } from "../lib/sessionPlace";
 
 const DEMO_USERS = [
   {
-    layer: "Desk",
     name: "K. Nguyen",
     role: "Claims Analyst",
     email: "k.nguyen@erisarecovery.com",
     password: "AnalystDemo!1",
   },
   {
-    layer: "Desk",
     name: "M. Chen",
     role: "Claims Analyst",
     email: "m.chen@erisarecovery.com",
     password: "AnalystDemo!1",
   },
   {
-    layer: "Portal",
     name: "System Admin",
     role: "Admin",
     email: "admin@erisarecovery.com",
@@ -31,13 +28,11 @@ const DEMO_USERS = [
 ] as const;
 
 export function LoginPage() {
-  const { user, isLoading, login, register, serverError } = useAuth();
+  const { user, isLoading, login, serverError } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const [mode, setMode] = useState<"signin" | "register">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [fullName, setFullName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [demoEmail, setDemoEmail] = useState<string | null>(null);
@@ -56,36 +51,20 @@ export function LoginPage() {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    if (mode === "register") {
-      if (!fullName.trim() || !email.trim() || password.length < 8) {
-        setError("Enter your name, work email, and a password of at least 8 characters.");
-        return;
-      }
-    } else if (!email.trim() || !password) {
+    if (!email.trim() || !password) {
       setError("Enter both your work email and password to sign in.");
       return;
     }
 
     setSubmitting(true);
     try {
-      const signedIn =
-        mode === "register"
-          ? await register({
-              email: email.trim(),
-              password,
-              full_name: fullName.trim(),
-            })
-          : await login(email.trim(), password);
+      const signedIn = await login(email.trim(), password);
       afterAuth(signedIn);
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.detail);
       } else {
-        setError(
-          mode === "register"
-            ? "Unable to create that account right now."
-            : "Unable to sign in right now. Please try again.",
-        );
+        setError("Unable to sign in right now. Please try again.");
       }
     } finally {
       setSubmitting(false);
@@ -103,7 +82,7 @@ export function LoginPage() {
       if (err instanceof ApiError) {
         setError(err.detail);
       } else {
-        setError("Unable to open that demo door right now.");
+        setError("Unable to sign in to that demo account.");
       }
     } finally {
       setSubmitting(false);
@@ -119,36 +98,16 @@ export function LoginPage() {
         </div>
         <p className="kicker mt-8">ERISA Recovery</p>
         <h1 className="mt-2 max-w-sm text-[2rem] leading-tight font-semibold tracking-tight text-ink">
-          The desk for denied hospital claims.
+          Hospital claims recovery
         </h1>
         <p className="mt-4 max-w-sm text-sm leading-relaxed text-muted">
-          Analysts work the queue. Operations run the portal. Cash is what the
-          payer posted, not what a status field says.
+          Review denied claims, track appeals, and verify payments.
         </p>
-        <ul className="login-facts">
-          <li>
-            <span className="kicker">180 days</span>
-            Appeal window from the denial letter we received.
-          </li>
-          <li>
-            <span className="kicker">Ledger</span>
-            Verified paid is matched remittance only.
-          </li>
-          <li>
-            <span className="kicker">Two doors</span>
-            Desk for claims. Portal for people and policy.
-          </li>
-        </ul>
       </aside>
 
       <main className="login-panel">
         <div className="mb-8 flex items-start justify-between gap-3">
-          <div>
-            <p className="kicker">{mode === "register" ? "Create account" : "Sign in"}</p>
-            <h2 className="mt-1 text-lg font-semibold text-ink">
-              {mode === "register" ? "Join the desk" : "Open your layer"}
-            </h2>
-          </div>
+          <h2 className="text-lg font-semibold text-ink">Sign in to the claims desk</h2>
           <ThemeToggle />
         </div>
 
@@ -163,26 +122,6 @@ export function LoginPage() {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          {mode === "register" && (
-            <div>
-              <label htmlFor="login-name" className="block text-sm font-medium text-ink-soft">
-                Full name
-              </label>
-              <div className="relative mt-1.5">
-                <UserRound aria-hidden="true" strokeWidth={1.75} className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-dim" />
-                <input
-                  id="login-name"
-                  type="text"
-                  autoComplete="name"
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Your name"
-                  className="w-full border border-line-strong bg-surface py-2.5 pr-3 pl-9 text-sm text-ink placeholder:text-dim focus:border-accent focus:ring-2 focus:ring-accent/20 focus:outline-none"
-                />
-              </div>
-            </div>
-          )}
           <div>
             <label htmlFor="login-email" className="block text-sm font-medium text-ink-soft">
               Work email
@@ -196,7 +135,7 @@ export function LoginPage() {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="k.nguyen@erisarecovery.com"
+                placeholder="name@company.com"
                 className="w-full border border-line-strong bg-surface py-2.5 pr-3 pl-9 text-sm text-ink placeholder:text-dim focus:border-accent focus:ring-2 focus:ring-accent/20 focus:outline-none"
               />
             </div>
@@ -210,12 +149,11 @@ export function LoginPage() {
               <input
                 id="login-password"
                 type="password"
-                autoComplete={mode === "register" ? "new-password" : "current-password"}
+                autoComplete="current-password"
                 required
-                minLength={mode === "register" ? 8 : undefined}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={mode === "register" ? "At least 8 characters" : "Enter your password"}
+                placeholder="Enter your password"
                 className="w-full border border-line-strong bg-surface py-2.5 pr-3 pl-9 text-sm text-ink placeholder:text-dim focus:border-accent focus:ring-2 focus:ring-accent/20 focus:outline-none"
               />
             </div>
@@ -228,54 +166,19 @@ export function LoginPage() {
             {submitting ? (
               <>
                 <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
-                {mode === "register" ? "Creating account…" : "Signing in…"}
+                Signing in…
               </>
-            ) : mode === "register" ? (
-              "Create account"
             ) : (
               "Sign in"
             )}
           </button>
         </form>
 
-        <p className="mt-4 text-sm text-muted">
-          {mode === "register" ? (
-            <>
-              Already on this desk?{" "}
-              <button
-                type="button"
-                className="font-medium text-ink underline-offset-4 hover:underline"
-                onClick={() => {
-                  setMode("signin");
-                  setError(null);
-                }}
-              >
-                Sign in
-              </button>
-            </>
-          ) : (
-            <>
-              New here?{" "}
-              <button
-                type="button"
-                className="font-medium text-ink underline-offset-4 hover:underline"
-                onClick={() => {
-                  setMode("register");
-                  setError(null);
-                }}
-              >
-                Create an account
-              </button>
-            </>
-          )}
-        </p>
-
-        {mode === "signin" && (
+        {import.meta.env.DEV && (
           <div className="mt-10">
             <p className="kicker">Demo accounts</p>
             <p className="mt-1 text-xs text-dim">
-              Each door signs you in as that person. Admin opens the portal, not
-              the queue.
+              Choose an account to sign in with its demo credentials.
             </p>
             <ul className="mt-4 divide-y divide-line border border-line">
               {DEMO_USERS.map((demo) => (
@@ -283,7 +186,6 @@ export function LoginPage() {
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-baseline gap-2">
                       <span className="text-sm font-medium text-ink">{demo.name}</span>
-                      <span className="stamp tone-dim">{demo.layer}</span>
                       <span className="stamp tone-muted">{demo.role}</span>
                     </div>
                     <div className="mt-0.5 truncate font-mono text-[11px] text-dim">
@@ -296,7 +198,7 @@ export function LoginPage() {
                     onClick={() => void signInDemo(demo.email, demo.password)}
                     className="border border-line-strong bg-canvas px-2.5 py-1 text-[11px] font-semibold tracking-wide text-ink-soft uppercase hover:bg-lift disabled:opacity-60"
                   >
-                    {demoEmail === demo.email ? "Opening…" : "Sign in"}
+                    {demoEmail === demo.email ? "Signing in…" : "Sign in"}
                   </button>
                 </li>
               ))}

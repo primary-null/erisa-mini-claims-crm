@@ -510,18 +510,6 @@ export const api = {
     return normalizeUser(raw);
   },
 
-  async register(payload: {
-    email: string;
-    password: string;
-    full_name: string;
-  }): Promise<User> {
-    const raw = await request<unknown>("/api/auth/register", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-    return normalizeUser(raw);
-  },
-
   async logout(): Promise<void> {
     await request<unknown>("/api/auth/logout", { method: "POST" });
   },

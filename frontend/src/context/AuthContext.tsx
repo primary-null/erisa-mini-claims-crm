@@ -18,11 +18,6 @@ interface AuthContextValue {
   isLoading: boolean;
   serverError: string | null;
   login: (email: string, password: string) => Promise<User>;
-  register: (payload: {
-    email: string;
-    password: string;
-    full_name: string;
-  }) => Promise<User>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<void>;
 }
@@ -68,18 +63,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [queryClient],
   );
 
-  const register = useCallback(
-    async (payload: { email: string; password: string; full_name: string }) => {
-      const signedIn = await api.register(payload);
-      writeLastActivity(Date.now());
-      setUser(signedIn);
-      setServerError(null);
-      queryClient.clear();
-      return signedIn;
-    },
-    [queryClient],
-  );
-
   const logout = useCallback(async () => {
     try {
       await api.logout();
@@ -96,11 +79,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isLoading,
       serverError,
       login,
-      register,
       logout,
       refreshSession,
     }),
-    [user, isLoading, serverError, login, register, logout, refreshSession],
+    [user, isLoading, serverError, login, logout, refreshSession],
   );
 
   return (
