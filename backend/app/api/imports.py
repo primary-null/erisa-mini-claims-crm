@@ -1,0 +1,118 @@
+"""CSV import API endpoints."""
+
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import select
+from starlette.datastructures import UploadFile
+
+from app.api.deps import get_current_user
+from app.core.config import Settings, get_settings, resolve_repo_data_dir
+from app.db.session import get_db
+from app.models.importing import ImportBatch
+from app.models.user import User
+from app.schemas.importing import ImportBatchOut, ImportDirRequest
+from app.services.importer import (
+    CsvInput,
+    ImportValidationError,
+    classify_csv_filename,
+    import_csv_inputs,
+    import_directory,
+)
+
+router = APIRouter(prefix="/api/imports", tags=["imports"])
+
+
+@router.post("", response_model=ImportBatchOut)
+async def upload_csv_import(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> ImportBatchOut:
+    """Import 1-4 multipart CSV files in accounts -> claims -> payments -> activities order."""
+    form = await request.form()
+    inputs: list[CsvInput] = []
+
+    for field_name, value in form.multi_items():
+        if not isinstance(value, UploadFile):
+            continue
+        raw_bytes = await value.read()
+        if len(raw_bytes) > settings.max_upload_file_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"File {value.filename or field_name} exceeds max upload limit ({settings.max_upload_file_bytes} bytes)",
+            )
+        filename = value.filename or f"{field_name}.csv"
+        category = classify_csv_filename(filename) or classify_csv_filename(field_name)
+        if category is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Unrecognized CSV filename {filename!r}; expected accounts, claims, payments, or activities.",
+            )
+        inputs.append(CsvInput(category=category, filename=filename, content=raw_bytes))
+
+    try:
+        batch = import_csv_inputs(
+            db,
+            inputs,
+            source="api",
+            triggered_by_user_id=current_user.id,
+        )
+    except ImportValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    loaded = db.scalar(
+        select(ImportBatch)
+        .options(selectinload(ImportBatch.issues))
+        .where(ImportBatch.id == batch.id)
+    )
+    return ImportBatchOut.model_validate(loaded)
+
+
+@router.post("/dir", response_model=ImportBatchOut)
+def import_from_directory(
+    payload: ImportDirRequest | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ImportBatchOut:
+    """Run the unified directory importer (CLI parity)."""
+    target_dir = Path(payload.path) if payload and payload.path else resolve_repo_data_dir()
+    try:
+        batch = import_directory(
+            db,
+            target_dir,
+            source="api_dir",
+            triggered_by_user_id=current_user.id,
+        )
+    except ImportValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    loaded = db.scalar(
+        select(ImportBatch)
+        .options(selectinload(ImportBatch.issues))
+        .where(ImportBatch.id == batch.id)
+    )
+    return ImportBatchOut.model_validate(loaded)
+
+
+@router.get("/batches", response_model=list[ImportBatchOut])
+def list_import_batches(
+    _current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ImportBatchOut]:
+    """List recent import batches and their issues."""
+    batches = db.scalars(
+        select(ImportBatch)
+        .options(selectinload(ImportBatch.issues))
+        .order_by(ImportBatch.id.desc())
+        .limit(25)
+    ).all()
+    return [ImportBatchOut.model_validate(b) for b in batches]

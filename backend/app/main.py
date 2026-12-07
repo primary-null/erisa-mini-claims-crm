@@ -8,6 +8,7 @@ from sqlalchemy import inspect
 
 from app.api.auth import router as auth_router
 from app.api.health import router as health_router
+from app.api.imports import router as imports_router
 from app.core.config import get_settings
 from app.db.session import SessionLocal, engine
 from app.services.seed import seed_demo_users
@@ -41,6 +42,7 @@ def create_app() -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(auth_router)
+    app.include_router(imports_router)
     return app
 
 

@@ -1,0 +1,259 @@
+"""Tests for CSV importer, data traps, idempotency, and week-2 reconciliation."""
+
+from datetime import date, datetime
+import json
+
+from sqlalchemy import func, select
+
+from app.core.phi import contains_phi
+from app.models.account import Account
+from app.models.activity import Activity
+from app.models.audit import AuditLog
+from app.models.claim import Claim
+from app.models.history import ClaimStatusHistory
+from app.models.payer import Payer
+from app.models.payment import Payment
+from app.services.importer import CsvInput, import_csv_inputs, import_directory
+from tests.conftest import DATA_DIR
+
+
+def test_sample_data_traps_and_idempotent_reimport(db):
+    batch1 = import_directory(db, DATA_DIR, source="cli")
+    assert batch1.summary["accounts_inserted"] == 8
+    assert batch1.summary["claims_inserted"] == 63
+    assert batch1.summary["claims_skipped_stale"] == 2  # H07/437517a and H02/001895285
+    assert batch1.summary["payments_matched"] == 13
+    assert batch1.summary["payments_unmatched"] == 1
+    assert batch1.summary["payments_skipped_duplicate"] == 2  # triple PMT-243161
+    assert batch1.summary["activities_inserted"] == 135
+
+    assert db.scalar(select(func.count(Account.id))) == 8
+    assert db.scalar(select(func.count(Claim.id))) == 63
+    assert db.scalar(select(func.count(Payment.id))) == 14
+    assert db.scalar(select(func.count(Activity.id))) == 135
+
+    # Composite key: 7837256 exists for both H01 and H04
+    h01_783 = db.scalar(
+        select(Claim).where(Claim.account_id == "H01", Claim.normalized_claim_number == "7837256")
+    )
+    h04_783 = db.scalar(
+        select(Claim).where(Claim.account_id == "H04", Claim.normalized_claim_number == "7837256")
+    )
+    assert h01_783 is not None and h04_783 is not None
+    assert h01_783.id != h04_783.id
+
+    # Claim number normalization + newer source_created_at wins
+    h02_189 = db.scalar(
+        select(Claim).where(Claim.account_id == "H02", Claim.normalized_claim_number == "1895285")
+    )
+    assert h02_189 is not None
+    assert h02_189.status == "Appealed"
+    assert h02_189.expected_amount_cents == 658813
+
+    h07_437 = db.scalar(
+        select(Claim).where(Claim.account_id == "H07", Claim.normalized_claim_number == "437517A")
+    )
+    assert h07_437 is not None
+    assert h07_437.status == "Denied - Final"
+    assert h07_437.source_created_at == datetime(2026, 9, 28, 8, 45)
+
+    # Triple PMT-243161 stored once
+    pmts_243161 = db.scalars(
+        select(Payment).where(Payment.reference_normalized == "PMT-243161")
+    ).all()
+    assert len(pmts_243161) == 1
+    assert pmts_243161[0].amount_cents == 278055
+
+    # Orphan payment PMT-243142
+    orphan = db.scalar(select(Payment).where(Payment.reference_normalized == "PMT-243142"))
+    assert orphan is not None
+    assert orphan.claim_id is None
+    assert orphan.is_unmatched is True
+    assert orphan.amount_cents == 150000
+
+    # Sentinel / blank denial_received_date -> NULL appeal_deadline + flag
+    for acc_id, cn in [("H03", "8074056"), ("H01", "4582760"), ("H03", "9526367")]:
+        c = db.scalar(
+            select(Claim).where(Claim.account_id == acc_id, Claim.normalized_claim_number == cn)
+        )
+        assert c is not None
+        assert c.denial_received_date is None
+        assert c.appeal_deadline is None
+        assert "MISSING_OR_INVALID_DENIAL_RECEIVED_DATE" in c.data_quality_flags
+
+    # Impossible chronological dates ingested with flag
+    for acc_id, cn in [("H05", "5918666"), ("H06", "4192503"), ("H02", "3292609")]:
+        c = db.scalar(
+            select(Claim).where(Claim.account_id == acc_id, Claim.normalized_claim_number == cn)
+        )
+        assert c is not None
+        assert "IMPOSSIBLE_DATE_ORDER" in c.data_quality_flags
+
+    # Payer normalization + Unknown Payer
+    unknown_payer = db.scalar(select(Payer).where(Payer.is_unknown.is_(True)))
+    assert unknown_payer is not None
+    assert unknown_payer.name == "Unknown Payer"
+    bluebonnet_rows = db.scalars(
+        select(Payer).where(Payer.normalized_key == "BLUEBONNET EMPLOYEE HEALTH")
+    ).all()
+    assert len(bluebonnet_rows) == 1
+
+    # Status vs cash flags
+    paid_no_cash = db.scalar(
+        select(Claim).where(Claim.account_id == "H08", Claim.normalized_claim_number == "3550469")
+    )
+    assert "PAID_WITHOUT_PAYMENT" in paid_no_cash.data_quality_flags
+
+    paid_still_open = db.scalar(
+        select(Claim).where(Claim.account_id == "H01", Claim.normalized_claim_number == "7657979")
+    )
+    assert "FULLY_PAID_STILL_OPEN" in paid_still_open.data_quality_flags
+
+    pmt_final = db.scalar(
+        select(Claim).where(Claim.account_id == "H03", Claim.normalized_claim_number == "4275786")
+    )
+    assert "PAYMENT_ON_FINAL_DENIAL" in pmt_final.data_quality_flags
+
+    # Activity type/note mismatch is preserved verbatim (H02/9561460 Call with 'Emailed...')
+    h02_956 = db.scalar(
+        select(Claim).where(Claim.account_id == "H02", Claim.normalized_claim_number == "9561460")
+    )
+    act_mismatch = db.scalar(select(Activity).where(Activity.claim_id == h02_956.id))
+    assert act_mismatch.type == "Call"
+    assert act_mismatch.note.startswith("Emailed")
+
+    # Idempotent double-import
+    batch2 = import_directory(db, DATA_DIR, source="cli")
+    assert batch2.summary["claims_inserted"] == 0
+    assert batch2.summary["payments_matched"] == 0
+    assert batch2.summary["payments_unmatched"] == 0
+    assert batch2.summary["activities_inserted"] == 0
+    assert db.scalar(select(func.count(Claim.id))) == 63
+    assert db.scalar(select(func.count(Payment.id))) == 14
+    assert db.scalar(select(func.count(Activity.id))) == 135
+
+    # Zero PHI in audit_logs
+    for log in db.scalars(select(AuditLog)).all():
+        serialized = json.dumps(log.details or {})
+        assert not contains_phi(serialized)
+
+
+def test_synthetic_week2_reconciliation_versioning_and_analyst_preservation(db):
+    import_directory(db, DATA_DIR, source="cli")
+
+    # Simulate analyst manually editing status and adding note on H08/6362939
+    target_claim = db.scalar(
+        select(Claim).where(Claim.account_id == "H08", Claim.normalized_claim_number == "6362939")
+    )
+    assert target_claim is not None
+    target_claim.status = "In Review"
+    db.add(
+        ClaimStatusHistory(
+            claim_id=target_claim.id,
+            changed_by_user_id=1,
+            previous_status="New",
+            new_status="In Review",
+            reason="Analyst took ownership",
+            source="manual",
+        )
+    )
+    db.add(
+        Activity(
+            claim_id=target_claim.id,
+            user_id=1,
+            author_name="K. Nguyen",
+            activity_date=date(2026, 12, 7),
+            type="Note",
+            note="Manual analyst follow-up note",
+            source="manual",
+        )
+    )
+    db.commit()
+
+    # Week-2 CSV (with UTF-8 BOM and blank line):
+    # 1) H02/7837256 arrives -> reconciles orphan PMT-243142 ($1,500.00)
+    # 2) H08/6362939 newer created_at updates expected_amount, preserves manual status 'In Review'
+    # 3) H01/7837256 older created_at (2026-08-01) is rejected as stale
+    week2_claims_csv = (
+        "\ufeffaccount_id,claim_number,patient_ref,payer_name,date_of_service,billed_amount,"
+        "expected_amount,denial_date,denial_received_date,denial_reason,status,next_follow_up,created_at\n"
+        "\n"
+        "H02,007837256,PT-99001,Pioneer Mutual Health,2026-09-01,$5000.00,$1500.00,2026-10-01,2026-10-15,Coding mismatch,Appealed,2026-12-15,2026-12-08T09:00\n"
+        "H08,6362939,PT-19766,Crescent Benefit Plans,2026-08-24,51573.89,26000.00,2026-10-01,2026-10-27,Coding mismatch,New,2026-12-18,2026-12-08T10:00\n"
+        "H01,7837256,PT-61198,Pioneer Mutual Health,2026-06-30,12774.31,99999.99,2026-08-01,2026-08-29,Coding mismatch,New,2026-11-28,2026-08-01T08:00\n"
+    ).encode("utf-8")
+
+    batch_w2 = import_csv_inputs(
+        db,
+        [CsvInput(category="claims", filename="week2_claims.csv", content=week2_claims_csv)],
+        source="api",
+    )
+
+    assert batch_w2.summary["claims_inserted"] == 1
+    assert batch_w2.summary["claims_updated"] == 1
+    assert batch_w2.summary["claims_skipped_stale"] == 1
+    assert batch_w2.summary["payments_reconciled"] == 1
+
+    # Orphan payment PMT-243142 is now matched to H02/7837256
+    h02_783 = db.scalar(
+        select(Claim).where(Claim.account_id == "H02", Claim.normalized_claim_number == "7837256")
+    )
+    assert h02_783 is not None
+    pmt_orphan = db.scalar(select(Payment).where(Payment.reference_normalized == "PMT-243142"))
+    assert pmt_orphan.is_unmatched is False
+    assert pmt_orphan.claim_id == h02_783.id
+    assert "FULLY_PAID_STILL_OPEN" in h02_783.data_quality_flags
+
+    # Newer version updated expected_amount, preserved analyst status & manual note
+    db.refresh(target_claim)
+    assert target_claim.expected_amount_cents == 2600000
+    assert target_claim.status == "In Review"
+    manual_acts = db.scalars(
+        select(Activity).where(Activity.claim_id == target_claim.id, Activity.source == "manual")
+    ).all()
+    assert len(manual_acts) == 1
+
+    # Stale H01/7837256 was not overwritten
+    h01_783 = db.scalar(
+        select(Claim).where(Claim.account_id == "H01", Claim.normalized_claim_number == "7837256")
+    )
+    assert h01_783.expected_amount_cents == 664264
+
+
+def test_api_imports_auth_validation_and_size_limit(client, auth_client, test_settings):
+    # Unauthenticated import endpoints return 401
+    assert client.post("/api/imports/dir").status_code == 401
+
+    # Authenticated multipart upload of all 4 CSVs works
+    files = [
+        ("files", ("accounts.csv", (DATA_DIR / "accounts.csv").read_bytes(), "text/csv")),
+        ("files", ("claims.csv", (DATA_DIR / "claims.csv").read_bytes(), "text/csv")),
+        ("files", ("payments.csv", (DATA_DIR / "payments.csv").read_bytes(), "text/csv")),
+        ("files", ("activities.csv", (DATA_DIR / "activities.csv").read_bytes(), "text/csv")),
+    ]
+    resp = auth_client.post("/api/imports", files=files)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["summary"]["claims_inserted"] == 63
+    assert data["files_processed"] == [
+        "accounts.csv",
+        "claims.csv",
+        "payments.csv",
+        "activities.csv",
+    ]
+
+    # Missing required columns returns 422
+    bad_csv = b"account_id,hospital_name\nH99,Test Hospital\n"
+    bad_resp = auth_client.post(
+        "/api/imports",
+        files=[("files", ("accounts.csv", bad_csv, "text/csv"))],
+    )
+    assert bad_resp.status_code == 422
+
+    # Oversized upload returns 413
+    test_settings.max_upload_file_bytes = 50
+    big_resp = auth_client.post(
+        "/api/imports",
+        files=[("files", ("accounts.csv", (DATA_DIR / "accounts.csv").read_bytes(), "text/csv"))],
+    )
+    assert big_resp.status_code == 413

@@ -1,0 +1,63 @@
+"""Command-line interface for database seeding and CSV imports."""
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+from app.core.config import resolve_repo_data_dir
+from app.db.session import SessionLocal
+from app.services.importer import ImportValidationError, import_directory
+from app.services.seed import seed_demo_users
+
+
+def _cmd_seed_users() -> int:
+    with SessionLocal() as db:
+        created = seed_demo_users(db)
+    print(json.dumps({"users_created": created}))
+    return 0
+
+
+def _cmd_import_dir(raw_path: str | None) -> int:
+    target = Path(raw_path) if raw_path else resolve_repo_data_dir()
+    with SessionLocal() as db:
+        seed_demo_users(db)
+        try:
+            batch = import_directory(db, target, source="cli")
+        except ImportValidationError as exc:
+            print(f"Import failed: {exc}", file=sys.stderr)
+            return 1
+        print(
+            json.dumps(
+                {
+                    "batch_id": batch.id,
+                    "files_processed": batch.files_processed,
+                    "summary": batch.summary,
+                    "issue_count": len(batch.issues),
+                },
+                indent=2,
+            )
+        )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint."""
+    parser = argparse.ArgumentParser(description="ERISA Claims CRM CLI")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("seed-users", help="Seed default demo users idempotently")
+
+    imp = sub.add_parser("import-dir", help="Import CSVs from a directory")
+    imp.add_argument("path", nargs="?", default=None, help="Directory containing CSV files")
+
+    args = parser.parse_args(argv)
+    if args.command == "seed-users":
+        return _cmd_seed_users()
+    if args.command == "import-dir":
+        return _cmd_import_dir(args.path)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
