@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -93,15 +93,16 @@ export function WorkQueuePage() {
     setSearchInput(urlQuery);
   }, [urlQuery]);
 
-  // Debounce search text into URL query params
+  const applySearch = useEffectEvent(() => {
+    const query = searchInput.trim();
+    if (query !== urlQuery.trim()) {
+      updateParams({ q: query || null, page: null });
+    }
+  });
+
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      if (searchInput.trim() !== urlQuery.trim()) {
-        updateParams({ q: searchInput.trim() || null, page: null });
-      }
-    }, 250);
+    const timer = window.setTimeout(() => applySearch(), 250);
     return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchInput]);
 
   function updateParams(updates: Record<string, string | null>) {

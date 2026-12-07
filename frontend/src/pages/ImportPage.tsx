@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
 import {
   formatDate,
   formatDateTime,
@@ -70,6 +71,7 @@ function classifyFileName(name: string): string | null {
 }
 
 export function ImportPage() {
+  const { user } = useAuth();
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -98,7 +100,6 @@ export function ImportPage() {
       setSelectionError(null);
       setSelectedFiles([]);
       void queryClient.invalidateQueries({ queryKey: ["claims"] });
-      void queryClient.invalidateQueries({ queryKey: ["claims-overview"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
       void queryClient.invalidateQueries({ queryKey: ["import-batches"] });
     },
@@ -110,7 +111,6 @@ export function ImportPage() {
       setResult(res);
       setSelectionError(null);
       void queryClient.invalidateQueries({ queryKey: ["claims"] });
-      void queryClient.invalidateQueries({ queryKey: ["claims-overview"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
       void queryClient.invalidateQueries({ queryKey: ["import-batches"] });
     },
@@ -226,19 +226,21 @@ export function ImportPage() {
           </h1>
         </div>
 
-        <button
-          type="button"
-          onClick={() => dirMutation.mutate()}
-          disabled={isBusy}
-          className="inline-flex items-center gap-2 border border-line-strong bg-surface px-3.5 py-2 text-sm font-medium text-ink-soft transition-colors hover:bg-lift disabled:opacity-60"
-        >
-          {dirMutation.isPending ? (
-            <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin text-accent-fg" />
-          ) : (
-            <FolderInput aria-hidden="true" className="h-4 w-4 text-dim" />
-          )}
-          <span>Import Sample Data</span>
-        </button>
+        {user?.role === "admin" && (
+          <button
+            type="button"
+            onClick={() => dirMutation.mutate()}
+            disabled={isBusy}
+            className="inline-flex items-center gap-2 border border-line-strong bg-surface px-3.5 py-2 text-sm font-medium text-ink-soft transition-colors hover:bg-lift disabled:opacity-60"
+          >
+            {dirMutation.isPending ? (
+              <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin text-accent-fg" />
+            ) : (
+              <FolderInput aria-hidden="true" className="h-4 w-4 text-dim" />
+            )}
+            <span>Import Sample Data</span>
+          </button>
+        )}
       </div>
 
       {/* Upload Workspace */}

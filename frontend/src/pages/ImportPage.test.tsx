@@ -6,6 +6,11 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ImportPage } from "./ImportPage";
 
+const { useAuth } = vi.hoisted(() => ({
+  useAuth: vi.fn(() => ({ user: { role: "analyst" } })),
+}));
+vi.mock("../context/AuthContext", () => ({ useAuth }));
+
 beforeAll(() => {
   // jsdom has no modal dialog support.
   HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) {
@@ -34,6 +39,22 @@ function item(overrides: Record<string, unknown>) {
     ...overrides,
   };
 }
+
+it.each(["analyst", "admin"])("shows directory import only to admins (%s)", (role) => {
+  useAuth.mockReturnValueOnce({ user: { role } });
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json([])));
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <ImportPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  const button = screen.queryByRole("button", { name: "Import Sample Data" });
+  expect(Boolean(button)).toBe(role === "admin");
+});
 
 describe("ImportPage quarantine", () => {
   it("shows why each payment is held", async () => {

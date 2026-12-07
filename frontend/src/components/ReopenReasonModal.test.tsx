@@ -1,8 +1,18 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom/vitest";
 import { ReopenReasonModal } from "./ReopenReasonModal";
+
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) {
+    this.setAttribute("open", "");
+  };
+  HTMLDialogElement.prototype.close ??= function close(this: HTMLDialogElement) {
+    this.removeAttribute("open");
+  };
+});
 
 afterEach(() => {
   cleanup();
@@ -23,6 +33,38 @@ function createDefaultProps(
 }
 
 describe("ReopenReasonModal", () => {
+  it("focuses the reason and restores trigger focus when Escape cancels", async () => {
+    const user = userEvent.setup();
+    const props = createDefaultProps();
+
+    function ReopenControl() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button onClick={() => setOpen(true)}>Change status</button>
+          <ReopenReasonModal
+            {...props}
+            open={open}
+            onCancel={() => {
+              props.onCancel();
+              setOpen(false);
+            }}
+          />
+        </>
+      );
+    }
+
+    render(<ReopenControl />);
+    const trigger = screen.getByRole("button", { name: "Change status" });
+    await user.click(trigger);
+    expect(screen.getByLabelText(/Reopen reason/i)).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+    expect(props.onCancel).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
   it("submits trimmed reason when requireZeroCashAck is false", async () => {
     const user = userEvent.setup();
     const props = createDefaultProps({ requireZeroCashAck: false });
