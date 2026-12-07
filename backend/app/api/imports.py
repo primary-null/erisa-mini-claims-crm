@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import select
 from starlette.datastructures import UploadFile
@@ -41,14 +41,14 @@ async def upload_csv_import(
         raw_bytes = await value.read()
         if len(raw_bytes) > settings.max_upload_file_bytes:
             raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status_code=413,
                 detail=f"File {value.filename or field_name} exceeds max upload limit ({settings.max_upload_file_bytes} bytes)",
             )
         filename = value.filename or f"{field_name}.csv"
         category = classify_csv_filename(filename) or classify_csv_filename(field_name)
         if category is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=422,
                 detail=f"Unrecognized CSV filename {filename!r}; expected accounts, claims, payments, or activities.",
             )
         inputs.append(CsvInput(category=category, filename=filename, content=raw_bytes))
@@ -62,7 +62,7 @@ async def upload_csv_import(
         )
     except ImportValidationError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail=str(exc),
         ) from exc
 
@@ -91,7 +91,7 @@ def import_from_directory(
         )
     except ImportValidationError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail=str(exc),
         ) from exc
 

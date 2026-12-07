@@ -1,0 +1,176 @@
+"""Tests for work queue sorting/filtering, claim details, status transitions, and activities."""
+
+from datetime import date
+import json
+
+from sqlalchemy import select
+
+from app.core.clock import get_today
+from app.core.phi import contains_phi
+from app.models.audit import AuditLog
+from app.models.claim import Claim
+from app.services.importer import import_directory
+from tests.conftest import DATA_DIR
+
+
+def test_work_queue_401s_views_and_sorting(client, auth_client, db, app_instance):
+    # Unauthenticated endpoints return 401
+    assert client.get("/api/claims").status_code == 401
+    assert client.get("/api/claims/1").status_code == 401
+    assert client.post("/api/claims/1/status", json={"status": "Appealed"}).status_code == 401
+    assert (
+        client.post("/api/claims/1/activities", json={"type": "Note", "note": "hi"}).status_code
+        == 401
+    )
+    assert client.patch("/api/activities/1", json={"note": "edit"}).status_code == 401
+
+    import_directory(db, DATA_DIR, source="cli")
+
+    # Test view=today
+    resp = auth_client.get("/api/claims?view=today&page_size=200")
+    assert resp.status_code == 200
+    items = resp.json()["items"]
+    assert len(items) > 0
+
+    # Excludes Denied - Final, Paid (both verified and $0), and days < 0
+    for item in items:
+        assert item["status"] != "Denied - Final"
+        assert item["status"] != "Paid"
+        if item["days_until_deadline"] is not None:
+            assert item["days_until_deadline"] >= 0
+
+    # Verify exact bucket ordering:
+    # 0: 0 <= days <= 30 (asc days, desc remaining_owed_cents)
+    # 1: days is None (desc remaining_owed_cents)
+    # 2: days > 30 (asc days, desc remaining_owed_cents)
+    def sort_tuple(item: dict) -> tuple[int, int, int, int]:
+        d = item["days_until_deadline"]
+        if d is not None and 0 <= d <= 30:
+            return (0, d, -item["remaining_owed_cents"], item["id"])
+        if d is None:
+            return (1, 0, -item["remaining_owed_cents"], item["id"])
+        return (2, d, -item["remaining_owed_cents"], item["id"])
+
+    assert items == sorted(items, key=sort_tuple)
+
+    # Sentinel-date claims (NULL deadline) must appear in bucket 1, NOT bucket 0 or expired
+    null_deadline_keys = {
+        (it["account_id"], it["normalized_claim_number"])
+        for it in items
+        if it["days_until_deadline"] is None
+    }
+    assert ("H03", "8074056") in null_deadline_keys
+    assert ("H01", "4582760") in null_deadline_keys
+    assert ("H03", "9526367") in null_deadline_keys
+
+    # Paid-with-$0 H08/3550469 must appear in exceptions, NOT today
+    exc_resp = auth_client.get("/api/claims?view=exceptions&page_size=200")
+    assert exc_resp.status_code == 200
+    exc_keys = {
+        (it["account_id"], it["normalized_claim_number"]): it["data_quality_flags"]
+        for it in exc_resp.json()["items"]
+    }
+    assert "PAID_WITHOUT_PAYMENT" in exc_keys[("H08", "3550469")]
+    assert "FULLY_PAID_STILL_OPEN" in exc_keys[("H01", "7657979")]
+    assert "PAYMENT_ON_FINAL_DENIAL" in exc_keys[("H03", "4275786")]
+
+    # view=expired at 2026-12-07 includes H06/4192503 (denial_received=2026-05-26 -> deadline 2026-11-22)
+    exp_resp = auth_client.get("/api/claims?view=expired&page_size=200")
+    assert exp_resp.status_code == 200
+    exp_keys = {(it["account_id"], it["normalized_claim_number"]) for it in exp_resp.json()["items"]}
+    assert ("H06", "4192503") in exp_keys
+    for it in exp_resp.json()["items"]:
+        assert it["days_until_deadline"] < 0
+
+    # Injectable clock check: shifting today forward moves more claims into expired
+    app_instance.dependency_overrides[get_today] = lambda: date(2027, 2, 1)
+    exp_later = auth_client.get("/api/claims?view=expired&page_size=200")
+    assert exp_later.json()["total"] > exp_resp.json()["total"]
+
+    # view=closed has Denied - Final and verified Paid claims (not H08/3550469)
+    closed_resp = auth_client.get("/api/claims?view=closed&page_size=200")
+    closed_keys = {
+        (it["account_id"], it["normalized_claim_number"]) for it in closed_resp.json()["items"]
+    }
+    assert ("H08", "3550469") not in closed_keys
+    assert ("H03", "8148451") in closed_keys
+    assert ("H07", "437517A") in closed_keys
+
+    # Search filter q and has_flags filter
+    q_resp = auth_client.get("/api/claims?view=exceptions&q=7657979&has_flags=true")
+    assert q_resp.json()["total"] == 1
+    assert q_resp.json()["items"][0]["account_id"] == "H01"
+
+
+def test_claim_detail_denied_final_reopen_and_activity_revisions(auth_client, db):
+    import_directory(db, DATA_DIR, source="cli")
+
+    final_claim = db.scalar(
+        select(Claim).where(Claim.account_id == "H07", Claim.normalized_claim_number == "437517A")
+    )
+    assert final_claim is not None
+
+    # Reopening Denied - Final without reason fails with 422
+    r_no_reason = auth_client.post(
+        f"/api/claims/{final_claim.id}/status",
+        json={"status": "Appealed"},
+    )
+    assert r_no_reason.status_code == 422
+
+    r_blank_reason = auth_client.post(
+        f"/api/claims/{final_claim.id}/status",
+        json={"status": "Appealed", "reason": "   "},
+    )
+    assert r_blank_reason.status_code == 422
+
+    # Reopening with non-empty reason succeeds and records history
+    r_ok = auth_client.post(
+        f"/api/claims/{final_claim.id}/status",
+        json={"status": "Appealed", "reason": "New ERISA plan SPD exception discovered"},
+    )
+    assert r_ok.status_code == 200
+    detail = r_ok.json()
+    assert detail["status"] == "Appealed"
+    assert detail["status_history"][0]["previous_status"] == "Denied - Final"
+    assert detail["status_history"][0]["new_status"] == "Appealed"
+    assert detail["status_history"][0]["reason"] == "New ERISA plan SPD exception discovered"
+
+    # Create activity: server stamps current_user even if extra author fields passed
+    act_create = auth_client.post(
+        f"/api/claims/{final_claim.id}/activities",
+        json={
+            "type": "Call",
+            "note": "Called plan administrator for PT-40098 appeal packet confirmation.",
+            "author": "Spoofed User",
+            "user_id": 999,
+        },
+    )
+    assert act_create.status_code == 201
+    act_data = act_create.json()
+    assert act_data["author_name"] == "K. Nguyen"
+    assert act_data["revisions"] == []
+
+    # Edit activity -> creates ActivityRevision
+    act_patch = auth_client.patch(
+        f"/api/activities/{act_data['id']}",
+        json={
+            "type": "Email",
+            "note": "Emailed plan administrator with supplemental ERISA SPD exhibit.",
+            "edit_reason": "Corrected outreach channel",
+        },
+    )
+    assert act_patch.status_code == 200
+    patched = act_patch.json()
+    assert patched["type"] == "Email"
+    assert len(patched["revisions"]) == 1
+    rev = patched["revisions"][0]
+    assert rev["previous_type"] == "Call"
+    assert rev["new_type"] == "Email"
+    assert rev["edit_reason"] == "Corrected outreach channel"
+
+    # Verify zero PHI in audit_logs
+    for log in db.scalars(select(AuditLog)).all():
+        serialized = json.dumps(log.details or {})
+        assert not contains_phi(serialized)
+        assert "patient_ref" not in (log.details or {})
+        assert "note" not in (log.details or {})
