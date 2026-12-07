@@ -31,6 +31,11 @@ STALE_VERSION_DETAIL = "Claim was updated by someone else. Refresh and retry."
 PIN_LIMIT = 50
 
 
+def _format_cents(cents: int) -> str:
+    sign = "-" if cents < 0 else ""
+    return f"{sign}${abs(cents) // 100:,}.{abs(cents) % 100:02d}"
+
+
 @router.get("", response_model=ClaimListResponse)
 def list_claims(
     view: Literal["today", "exceptions", "expired", "closed"] = "today",
@@ -160,11 +165,14 @@ def update_claim_status(
             )
             or 0
         )
-        if paid_cents == 0 and not payload.confirm_zero_cash:
+        # Net matched cash can be negative once a reversal is attached; that is no more
+        # "paid" than $0.00, so both need the explicit acknowledgment.
+        if paid_cents <= 0 and not payload.confirm_zero_cash:
             raise HTTPException(
                 status_code=422,
                 detail=(
-                    "Verified matched payments are $0.00. A claim is paid when payer money "
+                    "Verified matched payments total $0.00 or less "
+                    f"({_format_cents(paid_cents)}). A claim is paid when payer money "
                     "arrives. Set confirm_zero_cash=true to record Paid anyway."
                 ),
             )

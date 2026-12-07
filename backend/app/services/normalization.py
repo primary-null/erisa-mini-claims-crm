@@ -342,9 +342,13 @@ def compute_cash_flags(
     expected_amount_cents: int,
     matched_paid_cents: int,
 ) -> list[str]:
-    """Compute status-vs-cash mismatch flags from matched payment totals."""
+    """Compute status-vs-cash mismatch flags from matched payment totals.
+
+    ``PAID_WITHOUT_PAYMENT`` means Paid with $0.00 *or less* net matched cash: an attached
+    reversal can push the net below zero, which is no more paid than zero.
+    """
     flags: list[str] = []
-    if status == "Paid" and matched_paid_cents == 0:
+    if status == "Paid" and matched_paid_cents <= 0:
         flags.append("PAID_WITHOUT_PAYMENT")
     if status == "Paid" and matched_paid_cents > 0 and matched_paid_cents < expected_amount_cents:
         flags.append("PAID_WITH_REMAINING_BALANCE")

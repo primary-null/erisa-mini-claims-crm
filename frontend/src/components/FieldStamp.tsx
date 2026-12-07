@@ -38,7 +38,7 @@ const FLAG_FIELDS: Record<string, { field: FlagField; stamp: string }> = {
   invalid_amount: { field: "expected", stamp: "amount" },
   expected_exceeds_billed: { field: "expected", stamp: "exp > billed" },
 
-  paid_without_payment: { field: "paid", stamp: "$0 cash" },
+  paid_without_payment: { field: "paid", stamp: "≤$0 cash" },
   paid_with_remaining_balance: { field: "paid", stamp: "balance open" },
   fully_paid_still_open: { field: "paid", stamp: "still open" },
   overpaid: { field: "paid", stamp: "overpaid" },

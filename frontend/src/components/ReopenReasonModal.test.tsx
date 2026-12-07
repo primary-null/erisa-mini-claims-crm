@@ -77,12 +77,12 @@ describe("ReopenReasonModal", () => {
     expect(props.onConfirm).not.toHaveBeenCalled();
     expect(
       screen.getByText(
-        /Acknowledge that verified matched payments are \$0\.00/,
+        /Acknowledge that verified matched payments total \$0\.00 or less/,
       ),
     ).toBeInTheDocument();
 
     const checkbox = screen.getByLabelText(
-      /Verified matched payments on this claim are/i,
+      /Verified matched payments on this claim total/i,
     );
     await user.click(checkbox);
     await user.click(screen.getByRole("button", { name: /Confirm Reopen/i }));

@@ -43,7 +43,7 @@ export function ReopenReasonModal({
     }
     if (requireZeroCashAck && !zeroCashAck) {
       setLocalError(
-        "Acknowledge that verified matched payments are $0.00 before marking Paid.",
+        "Acknowledge that verified matched payments total $0.00 or less before marking Paid.",
       );
       return;
     }
@@ -130,8 +130,8 @@ export function ReopenReasonModal({
                   className="mt-1 h-4 w-4 rounded border-line-strong text-accent-fg focus:ring-accent"
                 />
                 <span>
-                  Verified matched payments on this claim are{" "}
-                  <strong>$0.00</strong>. A claim is paid only when payer money
+                  Verified matched payments on this claim total{" "}
+                  <strong>$0.00 or less</strong>. A claim is paid only when payer money
                   arrives. I still want to mark it Paid.
                 </span>
               </label>

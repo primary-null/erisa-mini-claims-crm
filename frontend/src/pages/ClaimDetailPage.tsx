@@ -30,6 +30,7 @@ import {
   formatDate,
   formatDateTime,
   formatUsd,
+  needsZeroCashAck,
   todayIsoDate,
 } from "../lib/format";
 import {
@@ -195,10 +196,10 @@ export function ClaimDetailPage() {
     setStatusMessage(null);
 
     const zeroCash =
-      nextStatus === "Paid" && claimQuery.data?.paid_amount_cents === 0;
+      nextStatus === "Paid" && needsZeroCashAck(claimQuery.data?.paid_amount_cents);
     if (zeroCash) {
       const confirmed = window.confirm(
-        "Verified payments on this claim are $0.00. A claim is paid only when payer money arrives, not when a status or call note says it will. Mark as Paid anyway?",
+        "Verified payments on this claim total $0.00 or less. A claim is paid only when payer money arrives, not when a status or call note says it will. Mark as Paid anyway?",
       );
       if (!confirmed) return;
     }
@@ -218,7 +219,7 @@ export function ClaimDetailPage() {
     if (!pendingReopenStatus) return;
     const zeroCash =
       pendingReopenStatus === "Paid" &&
-      (claimQuery.data?.paid_amount_cents ?? 0) === 0;
+      needsZeroCashAck(claimQuery.data?.paid_amount_cents);
     statusMutation.mutate({
       status: pendingReopenStatus,
       reason,
@@ -852,7 +853,7 @@ export function ClaimDetailPage() {
         isSubmitting={statusMutation.isPending}
         serverError={statusError}
         requireZeroCashAck={
-          pendingReopenStatus === "Paid" && claim.paid_amount_cents === 0
+          pendingReopenStatus === "Paid" && needsZeroCashAck(claim.paid_amount_cents)
         }
         onCancel={() => {
           setPendingReopenStatus(null);

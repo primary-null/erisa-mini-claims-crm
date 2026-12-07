@@ -143,7 +143,7 @@ const FLAG_LABELS: Record<
   expired_appeal_window: { label: "Appeal window expired", severity: "error" },
   paid_without_status: { label: "Paid balance mismatch", severity: "warning" },
   paid_without_payment: {
-    label: "Paid with $0 matched cash",
+    label: "Paid with $0 or less matched cash",
     severity: "warning",
   },
   paid_with_remaining_balance: {
@@ -208,6 +208,14 @@ export function quarantineDetail(kpis: QuarantineKpis): string {
 }
 
 /** Why a quarantined payment is held: its hold flags, or no matching claim. */
+/**
+ * Marking a claim Paid needs an explicit acknowledgment when its net verified cash is
+ * $0.00 or less. An attached reversal can make the net negative.
+ */
+export function needsZeroCashAck(paidAmountCents: number | null | undefined): boolean {
+  return (paidAmountCents ?? 0) <= 0;
+}
+
 export function heldPaymentReason(flags: readonly string[]): string {
   if (flags.length === 0) return NO_MATCHING_CLAIM_REASON;
   return flags.map((flag) => humanizeFlagCode(flag).label).join("; ");

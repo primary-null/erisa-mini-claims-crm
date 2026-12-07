@@ -4,6 +4,7 @@ import {
   formatUsd,
   heldPaymentReason,
   humanizeFlagCode,
+  needsZeroCashAck,
   quarantineDetail,
   quarantineHint,
 } from "./format";
@@ -11,7 +12,7 @@ import {
 describe("humanizeFlagCode", () => {
   it("maps known data quality flag codes to human-readable labels", () => {
     expect(humanizeFlagCode("PAID_WITHOUT_PAYMENT").label).toBe(
-      "Paid with $0 matched cash",
+      "Paid with $0 or less matched cash",
     );
     expect(
       humanizeFlagCode("MISSING_OR_INVALID_DENIAL_RECEIVED_DATE").label,
@@ -75,5 +76,15 @@ describe("held payment text", () => {
     expect(quarantineHint(withReversal)).toBe("2 unmatched held · incl. 1 reversal");
     expect(quarantineDetail(withReversal)).toContain("Includes 1 reversal totaling $1,250.00");
     expect(quarantineDetail(withReversal)).not.toContain("$-");
+  });
+});
+
+describe("needsZeroCashAck", () => {
+  it("requires the Paid acknowledgment for $0.00 or negative net cash", () => {
+    expect(needsZeroCashAck(0)).toBe(true);
+    expect(needsZeroCashAck(-1)).toBe(true);
+    expect(needsZeroCashAck(-125000)).toBe(true);
+    expect(needsZeroCashAck(undefined)).toBe(true);
+    expect(needsZeroCashAck(1)).toBe(false);
   });
 });
