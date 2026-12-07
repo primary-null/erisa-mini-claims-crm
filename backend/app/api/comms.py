@@ -7,7 +7,7 @@ only on ``activities.note``; logs and audit rows never carry notes or numbers.
 """
 
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
-from app.core.clock import get_today
+from app.core.clock import get_today, utc_now
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.models.activity import Activity
@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["comms"])
 
 SMS_MAX_LENGTH = 1600
+INBOUND_SMS_LOOKBACK = timedelta(days=14)
 XML_MEDIA_TYPE = "application/xml"
 
 
@@ -430,20 +431,28 @@ async def twilio_webhook(
     if from_e164 is None or to_e164 is None:
         return _xml(empty_twiml())
 
-    # Attribute the reply to the claim we most recently contacted at that number.
-    prior = db.scalar(
-        select(CommsEvent)
-        .where(CommsEvent.direction == "out", CommsEvent.e164_to == from_e164)
-        .order_by(CommsEvent.created_at.desc(), CommsEvent.id.desc())
-        .limit(1)
-    )
-    if prior is None:
-        logger.info("comms inbound sms ignored: no matching outbound claim")
+    matching_claims = db.scalars(
+        select(CommsEvent.claim_id)
+        .where(
+            CommsEvent.direction == "out",
+            CommsEvent.channel == "sms",
+            CommsEvent.provider == "twilio",
+            CommsEvent.e164_to == from_e164,
+            CommsEvent.e164_from == to_e164,
+            CommsEvent.status.in_(("sent", "delivered")),
+            CommsEvent.created_at >= utc_now() - INBOUND_SMS_LOOKBACK,
+        )
+        .distinct()
+        .limit(2)
+    ).all()
+    if len(matching_claims) != 1:
+        logger.info("comms inbound sms ignored: ambiguous")
         return _xml(empty_twiml())
 
+    claim_id = matching_claims[0]
     body = (params.get("Body") or "").strip()
     activity = Activity(
-        claim_id=prior.claim_id,
+        claim_id=claim_id,
         user_id=None,
         author_name="Inbound SMS",
         activity_date=today,
@@ -457,7 +466,7 @@ async def twilio_webhook(
         db.flush()
         db.add(
             CommsEvent(
-                claim_id=prior.claim_id,
+                claim_id=claim_id,
                 user_id=None,
                 activity_id=activity.id,
                 channel="sms",
@@ -473,5 +482,4 @@ async def twilio_webhook(
     except IntegrityError:
         # Concurrent delivery of the same MessageSid: first writer wins.
         db.rollback()
-    logger.info("comms inbound sms recorded claim_id=%s", prior.claim_id)
     return _xml(empty_twiml())

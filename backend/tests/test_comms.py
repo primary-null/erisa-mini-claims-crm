@@ -4,6 +4,7 @@ No test here touches the network: the stub never does HTTP, and the Twilio adapt
 is exercised through ``httpx.MockTransport``.
 """
 
+from datetime import timedelta
 from urllib.parse import parse_qs
 
 import httpx
@@ -11,13 +12,14 @@ import pytest
 from sqlalchemy import select
 
 from app.api.comms import get_comms_port_dependency
+from app.core.clock import utc_now
 from app.core.config import get_settings
 from app.models.activity import Activity
 from app.models.audit import AuditLog
 from app.models.claim import Claim
 from app.models.comms import CommsEvent
 from app.services.comms import StubPort, TwilioAdapter, get_comms_port, normalize_e164
-from app.services.comms.twilio_adapter import build_dial_twiml, compute_twilio_signature
+from app.services.comms.twilio_adapter import build_dial_twiml, compute_twilio_signature, empty_twiml
 from app.services.importer import import_directory
 from tests.conftest import DATA_DIR
 
@@ -483,6 +485,61 @@ def test_webhook_status_and_inbound_sms_idempotent(auth_client, client, db, clai
     assert _signed_post(client, WEBHOOK_URL, stranger).status_code == 200
     db.expire_all()
     assert db.scalar(select(CommsEvent).where(CommsEvent.provider_sid == "SMin2")) is None
+
+
+@pytest.mark.parametrize(
+    ("channel", "status", "age_days", "other_claim", "attached"),
+    [
+        ("sms", "delivered", 0, True, False),
+        ("sms", "delivered", 0, False, True),
+        ("voice", "completed", 0, True, True),
+        ("sms", "failed", 0, True, True),
+        ("sms", "queued", 0, True, True),
+        ("sms", "sent", 15, True, True),
+    ],
+)
+def test_inbound_sms_matches_only_one_recent_sent_claim(
+    client, db, claim_id, twilio_settings, caplog,
+    channel, status, age_days, other_claim, attached,
+):
+    from_number = twilio_settings.twilio_from_e164
+    second_claim = db.scalar(select(Claim.id).where(Claim.id != claim_id).limit(1))
+    now = utc_now()
+    db.add_all([
+        CommsEvent(
+            claim_id=claim_id, channel="sms", direction="out", status="sent",
+            e164_from=from_number, e164_to=PAYER, provider="twilio",
+            created_at=now - timedelta(days=1),
+        ),
+        CommsEvent(
+            claim_id=second_claim if other_claim else claim_id,
+            channel=channel, direction="out", status=status,
+            e164_from=from_number, e164_to=PAYER, provider="twilio",
+            created_at=now - timedelta(days=age_days),
+        ),
+    ])
+    db.commit()
+
+    body = "private-reply"
+    response = _signed_post(client, WEBHOOK_URL, {
+        "MessageSid": "SMreply",
+        "SmsStatus": "received",
+        "From": PAYER,
+        "To": from_number,
+        "Body": body,
+    })
+
+    assert response.status_code == 200
+    assert response.text == empty_twiml()
+    event = db.scalar(select(CommsEvent).where(CommsEvent.provider_sid == "SMreply"))
+    if attached:
+        assert event is not None and event.claim_id == claim_id
+    else:
+        assert event is None
+        assert db.scalar(select(Activity).where(Activity.note.contains(body))) is None
+        assert "comms inbound sms ignored: ambiguous" in caplog.text
+    assert PAYER not in caplog.text
+    assert body not in caplog.text
 
 
 def test_voice_twiml_requires_signature(client, twilio_settings):
